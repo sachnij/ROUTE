@@ -107,7 +107,7 @@ export async function wizardView(editId) {
     const total = draft.tickets.reduce((s, t) => s + (Number(t.quantity) || 0), 0);
     const ticketing = state.platforms.filter((p) => p.kind === 'ticketing');
     const card = (p) => {
-      const isConnected = connected.includes(p.id);
+      const isConnected = p.id === 'route' || connected.includes(p.id);
       const auto = p.publish === 'api';
       const selected = !!draft.platforms[p.id];
       const alloc = h('input', { type: 'number', min: 1, max: total, inputmode: 'numeric', placeholder: `All ${total}`, value: draft.platforms[p.id]?.allocation || '', 'aria-label': `Tickets on ${p.name}` });

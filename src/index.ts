@@ -10,6 +10,9 @@ import { buildPack } from './pack.ts';
 import { renderEventPage } from './page.ts';
 import { encrypt, decrypt, sha256, randomToken, sixDigitCode, newId, safeEqual } from './security.ts';
 import { aggregate } from '../public/js/audience.js';
+import { stripe, useStripeBase, keyMode, createCheckout, getCheckout, verifyStripeSignature } from './stripe.ts';
+import { stockFor, parseBuyForm, checkOrder, renderBuy, renderOrderPage, ticketCode, HOLD_MINUTES, money, type BuyForm } from './sell.ts';
+import { localToUtc } from './platforms/types.ts';
 import { normaliseRow, upsertAttendee, upsertPerson, openName, guestCode, marketingAnswer, type DoorRow } from './people.ts';
 
 export interface Env {
@@ -21,11 +24,14 @@ export interface Env {
   RESEND_API_KEY?: string;
   EMAIL_FROM?: string;
   APP_NAME?: string;
+  // Only set to "yes" once Sach has approved taking real payments. Until then only Stripe test keys are accepted.
+  PAYMENTS_LIVE?: string;
+  STRIPE_API_BASE?: string;
 }
 type Vars = { userId: string };
 type C = Context<{ Bindings: Env; Variables: Vars }>;
 
-export const ADAPTERS: Record<string, Adapter> = { fixr, eventbrite, tickettailor };
+export const ADAPTERS: Record<string, Adapter> = { fixr, eventbrite, tickettailor, stripe };
 
 const app = new Hono<{ Bindings: Env; Variables: Vars }>();
 const SESSION_COOKIE = 'route_session';
@@ -96,6 +102,8 @@ app.post('/api/auth/logout', async (c) => {
 });
 
 // Everything below needs a signed in user, except webhooks and images.
+app.use('*', async (c, next) => { useStripeBase(c.env.STRIPE_API_BASE); await next(); });
+
 app.use('/api/*', async (c, next) => {
   const p = new URL(c.req.url).pathname;
   if (p.startsWith('/api/auth/') || p.startsWith('/api/webhooks/') || p.startsWith('/api/images/') || p.startsWith('/api/door/') || p === '/api/platforms') return next();
@@ -265,7 +273,12 @@ app.post('/api/brands', async (c) => {
 app.get('/api/brands/:bid/connections', async (c) => {
   if (!(await ownBrand(c, c.req.param('bid')))) return bad(c, 'Brand not found.', 404);
   const rows = (await c.env.DB.prepare('SELECT id, platform, account_label, meta, webhook_token_hash IS NOT NULL AS has_webhook, created_at FROM connections WHERE brand_id = ?').bind(c.req.param('bid')).all<any>()).results;
-  return c.json({ connections: rows.map((r) => ({ ...r, meta: JSON.parse(r.meta || '{}') })) });
+  return c.json({ connections: rows.map((r) => {
+    const meta = JSON.parse(r.meta || '{}');
+    const has: Record<string, boolean> = {};
+    for (const k of Object.keys(meta)) if (k.endsWith('_enc')) { has[k.slice(0, -4)] = true; delete meta[k]; }
+    return { ...r, meta, has, ...(r.platform === 'stripe' ? { stripe_webhook_url: `${new URL(c.req.url).origin}/api/webhooks/stripe/${r.id}` } : {}) };
+  }) });
 });
 
 app.post('/api/brands/:bid/connections/:platform', async (c) => {
@@ -278,6 +291,11 @@ app.post('/api/brands/:bid/connections/:platform', async (c) => {
   const secretField = platform.connect.find((f) => f.secret)!;
   const secret = String(fields[secretField.key] || '').trim();
   if (!secret) return bad(c, `Paste your ${secretField.label}.`);
+  if (platform.id === 'stripe') {
+    const mode = keyMode(secret);
+    if (!mode) return bad(c, 'That does not look like a Stripe secret key. It starts sk_test_ or rk_test_.');
+    if (mode === 'live' && c.env.PAYMENTS_LIVE !== 'yes') return bad(c, 'Live Stripe keys are switched off for now. Use a test key (sk_test_) until real payments are approved.');
+  }
   let verified;
   try { verified = await adapter.verify(secret, fetch.bind(globalThis)); }
   catch (err) {
@@ -286,6 +304,7 @@ app.post('/api/brands/:bid/connections/:platform', async (c) => {
   }
   const meta: Record<string, unknown> = { ...(verified.meta || {}) };
   for (const f of platform.connect.filter((f) => !f.secret)) if (fields[f.key]) meta[f.key] = String(fields[f.key]).trim();
+  for (const f of platform.connect.filter((f) => f.secret && f !== secretField)) if (fields[f.key]) meta[`${f.key}_enc`] = await encrypt(String(fields[f.key]).trim(), c.env.ENCRYPTION_KEY);
   let webhookToken: string | undefined;
   if (platform.sales.includes('webhook')) webhookToken = randomToken(24);
   const id = newId('con');
@@ -298,6 +317,7 @@ app.post('/api/brands/:bid/connections/:platform', async (c) => {
   return c.json({
     connection: { platform: platform.id, account_label: verified.label, meta },
     // Shown once. ROUTE only keeps a hash of it.
+    ...(platform.id === 'stripe' ? { stripe_webhook_url: `${origin}/api/webhooks/stripe/${saved!.id}` } : {}),
     ...(webhookToken ? { webhook: { url: `${origin}/api/webhooks/${platform.id}/${saved!.id}`, token: webhookToken } } : {}),
   });
 });
@@ -310,7 +330,14 @@ app.patch('/api/brands/:bid/connections/:platform', async (c) => {
   const body = await c.req.json<Record<string, string>>();
   const meta = JSON.parse(conn.meta || '{}');
   for (const f of platform.connect.filter((f) => !f.secret)) if (f.key in body) meta[f.key] = String(body[f.key]).trim();
+  const primary = platform.connect.find((f) => f.secret);
+  for (const f of platform.connect.filter((f) => f.secret && f !== primary)) {
+    if (!(f.key in body)) continue;
+    const v = String(body[f.key]).trim();
+    if (v) meta[`${f.key}_enc`] = await encrypt(v, c.env.ENCRYPTION_KEY); else delete meta[`${f.key}_enc`];
+  }
   await c.env.DB.prepare('UPDATE connections SET meta = ? WHERE id = ?').bind(JSON.stringify(meta), conn.id).run();
+  for (const k of Object.keys(meta)) if (k.endsWith('_enc')) delete meta[k];
   return c.json({ ok: true, meta });
 });
 
@@ -419,6 +446,7 @@ app.put('/api/events/:id', async (c) => {
   const results: { platform: string; result: string }[] = [];
   for (const l of listings) {
     if (!['live', 'posted'].includes(l.status)) continue;
+    if (l.platform === 'route') { results.push({ platform: 'route', result: 'updated' }); continue; }
     const adapter = ADAPTERS[l.platform];
     if (adapter?.update && l.external_id) {
       try {
@@ -455,6 +483,7 @@ app.post('/api/events/:id/publish', async (c) => {
   const results: { platform: string; status: string; error?: string; url?: string | null }[] = [];
   for (const l of listings) {
     if (['live', 'posted', 'cancelled'].includes(l.status)) { results.push({ platform: l.platform, status: l.status }); continue; }
+    if (l.platform === 'route') { results.push(await publishOnRoute(c, event, l)); continue; }
     const adapter = ADAPTERS[l.platform];
     if (!adapter) {
       await c.env.DB.prepare("UPDATE listings SET status = 'to_post', updated_at = datetime('now') WHERE id = ?").bind(l.id).run();
@@ -485,6 +514,7 @@ app.post('/api/events/:id/cancel', async (c) => {
   const results: { platform: string; result: string }[] = [];
   for (const l of listings) {
     const adapter = ADAPTERS[l.platform];
+    if (l.platform === 'route') { await c.env.DB.prepare("UPDATE listings SET status = 'cancelled' WHERE id = ?").bind(l.id).run(); results.push({ platform: 'route', result: 'cancelled' }); continue; }
     if (l.status === 'live' && adapter?.cancel && l.external_id) {
       try { await adapter.cancel(await adapterInput(c, event, l)); await c.env.DB.prepare("UPDATE listings SET status = 'cancelled' WHERE id = ?").bind(l.id).run(); results.push({ platform: l.platform, result: 'cancelled' }); }
       catch (err) { await c.env.DB.prepare("UPDATE listings SET status = 'needs_update', error = ? WHERE id = ?").bind((err as Error).message, l.id).run(); results.push({ platform: l.platform, result: 'failed' }); }
@@ -555,10 +585,10 @@ app.get('/api/events/:id/pack/:platform', async (c) => {
   if (!event) return bad(c, 'Event not found.', 404);
   const listings = (await c.env.DB.prepare('SELECT * FROM listings WHERE event_id = ?').bind(event.id).all<ListingRow>()).results;
   const listing = listings.find((l) => l.platform === c.req.param('platform')) || null;
-  const links = listings.filter((l) => l.external_url && ['live', 'posted'].includes(l.status) && byId(l.platform)?.kind === 'ticketing')
+  const links = listings.filter((l) => l.external_url && ['live', 'posted'].includes(l.status) && byId(l.platform)?.kind === 'ticketing' && l.platform !== 'route')
     .map((l) => ({ name: byId(l.platform)!.name, url: l.external_url! }));
   const ev = event as any;
-  if (ev.page_live && ev.slug) links.unshift({ name: 'All ticket options', url: `${new URL(c.req.url).origin}/e/${ev.slug}` });
+  if (ev.page_live && ev.slug) links.unshift({ name: listings.some((l) => l.platform === 'route' && l.status === 'live') ? 'Tickets' : 'All ticket options', url: `${new URL(c.req.url).origin}/e/${ev.slug}` });
   return c.json(buildPack(c.req.param('platform'), event, await ticketsFor(c.env.DB, event.id), listing, links));
 });
 
@@ -599,6 +629,7 @@ app.delete('/api/reps/:id', async (c) => {
   return c.json({ ok: true });
 });
 
+type PublicEvent = EventRow & { slug: string; brand_id: string; brand_name: string; brand_accent: string };
 async function publicEvent(db: D1Database, slug: string) {
   return db.prepare(`SELECT e.*, b.name AS brand_name, b.accent AS brand_accent FROM events e JOIN brands b ON b.id = e.brand_id WHERE e.slug = ? AND e.page_live = 1`)
     .bind(slug).first<EventRow & { slug: string; brand_id: string; brand_name: string; brand_accent: string }>();
@@ -613,10 +644,200 @@ app.get('/e/:slug', async (c) => {
   if (!e) return c.html('<!doctype html><meta name="viewport" content="width=device-width"><title>Not found</title><body style="font-family:system-ui;padding:40px">This event page is not available.</body>', 404);
   const rep = await repFor(c.env.DB, e.brand_id, c.req.query('r'));
   const listings = (await c.env.DB.prepare("SELECT platform, external_url FROM listings WHERE event_id = ? AND status IN ('live', 'posted', 'needs_update') AND external_url IS NOT NULL").bind(e.id).all<{ platform: string; external_url: string }>()).results;
-  const links = listings.filter((l) => byId(l.platform)?.kind === 'ticketing').map((l) => ({ platform: l.platform, name: byId(l.platform)!.name, url: l.external_url }));
   c.executionCtx.waitUntil(countClick(c.env.DB, e.id, 'page', rep?.id || ''));
-  const html = renderEventPage({ event: e, tickets: await ticketsFor(c.env.DB, e.id), links, brand: { name: e.brand_name, accent: e.brand_accent }, origin: new URL(c.req.url).origin, rep: rep?.code });
-  return c.html(html, 200, { 'Cache-Control': 'public, max-age=60' });
+  const sells = await c.env.DB.prepare("SELECT 1 FROM listings WHERE event_id = ? AND platform = 'route' AND status = 'live'").bind(e.id).first();
+  return c.html(await eventPage(c, e, listings, rep?.code), 200, { 'Cache-Control': sells ? 'no-store' : 'public, max-age=60' });
+});
+
+async function eventPage(c: C, e: PublicEvent, listings: { platform: string; external_url: string }[], rep?: string, form?: { error: string; values: Partial<BuyForm> }) {
+  const links = listings.filter((l) => byId(l.platform)?.kind === 'ticketing' && l.platform !== 'route').map((l) => ({ platform: l.platform, name: byId(l.platform)!.name, url: l.external_url }));
+  const tickets = await ticketsFor(c.env.DB, e.id);
+  const route = await c.env.DB.prepare("SELECT * FROM listings WHERE event_id = ? AND platform = 'route' AND status = 'live'").bind(e.id).first<ListingRow>();
+  let sell: string | undefined;
+  if (route) {
+    const conn = await connectionFor(c.env.DB, e.brand_id, 'stripe');
+    sell = renderBuy({ slug: e.slug, stock: await stockFor(c.env.DB, e.id, tickets, route.allocation), minAge: e.min_age, brand: e.brand_name, rep,
+      testMode: !conn || JSON.parse(conn.meta || '{}').mode !== 'live', ended: salesEnded(e), error: form?.error, values: form?.values });
+  }
+  return renderEventPage({ event: e, tickets, links, brand: { name: e.brand_name, accent: e.brand_accent }, origin: new URL(c.req.url).origin, rep, sell });
+}
+
+const salesEnded = (e: EventRow) => localToUtc(e.ends_at, e.timezone).getTime() < Date.now();
+
+// ---------------------------------------------------------------- selling on ROUTE
+
+async function publishOnRoute(c: C, event: EventRow & { brand_id: string }, l: ListingRow) {
+  const db = c.env.DB;
+  const tickets = await ticketsFor(db, event.id);
+  const paid = tickets.some((t) => t.price_pence > 0);
+  const stripeConn = paid ? await connectionFor(db, event.brand_id, 'stripe') : null;
+  if (paid && !stripeConn) {
+    const msg = 'Connect Stripe on the Connections page to sell paid tickets on ROUTE. Free tickets work without it.';
+    await db.prepare("UPDATE listings SET status = 'failed', error = ?, updated_at = datetime('now') WHERE id = ?").bind(msg, l.id).run();
+    return { platform: 'route', status: 'failed', error: msg };
+  }
+  let slug = (event as any).slug as string | null;
+  if (!slug) slug = slugify(event.title);
+  await db.prepare('UPDATE events SET slug = ?, page_live = 1 WHERE id = ?').bind(slug, event.id).run();
+  const url = `${new URL(c.req.url).origin}/e/${slug}`;
+  await db.prepare("UPDATE listings SET status = 'live', external_id = ?, external_url = ?, error = NULL, updated_at = datetime('now') WHERE id = ?").bind(event.id, url, l.id).run();
+  return { platform: 'route', status: 'live', url };
+}
+
+async function stripeKey(c: C, brandId: string) {
+  const conn = await connectionFor(c.env.DB, brandId, 'stripe');
+  if (!conn?.secret_enc) return null;
+  const key = await decrypt(conn.secret_enc, c.env.ENCRYPTION_KEY);
+  if (keyMode(key) === 'live' && c.env.PAYMENTS_LIVE !== 'yes') return null;
+  return { key, conn };
+}
+
+app.post('/e/:slug/buy', async (c) => {
+  const e = await publicEvent(c.env.DB, c.req.param('slug'));
+  if (!e) return c.redirect('/', 303);
+  const db = c.env.DB;
+  const route = await db.prepare("SELECT * FROM listings WHERE event_id = ? AND platform = 'route' AND status = 'live'").bind(e.id).first<ListingRow>();
+  const listings = (await db.prepare("SELECT platform, external_url FROM listings WHERE event_id = ? AND status IN ('live', 'posted', 'needs_update') AND external_url IS NOT NULL").bind(e.id).all<{ platform: string; external_url: string }>()).results;
+  const form = parseBuyForm(await c.req.parseBody());
+  const again = async (error: string, status = 400) => c.html(await eventPage(c, e, listings, form.rep, { error, values: form }), status as 400, { 'Cache-Control': 'no-store' });
+  if (!route || e.status === 'cancelled') return again('Tickets are not on sale here.');
+  if (form.trap) return c.redirect(`/e/${e.slug}`, 303);
+  if (salesEnded(e)) return again('Ticket sales for this event have ended.');
+  const tickets = await ticketsFor(db, e.id);
+  const checked = checkOrder(form, await stockFor(db, e.id, tickets, route.allocation), e.min_age);
+  if ('error' in checked) return again(checked.error);
+
+  const paying = checked.total > 0 ? await stripeKey(c, e.brand_id) : null;
+  if (checked.total > 0 && !paying) return again('Card payments are not set up for this event yet. Please try again later.', 503);
+
+  const orderId = newId('ord');
+  const token = randomToken(24);
+  const key = c.env.ENCRYPTION_KEY;
+  const rep = await repFor(db, e.brand_id, form.rep);
+  const expires = now() + HOLD_MINUTES * 60;
+  await db.batch([
+    db.prepare(`INSERT INTO orders (id, token_hash, token_enc, event_id, brand_id, status, name_enc, email_enc, phone_enc, marketing, rep_code, total_pence, expires_at)
+        VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(orderId, await sha256(token), await encrypt(token, key), e.id, e.brand_id, await encrypt(form.name, key), await encrypt(form.email, key),
+        form.phone ? await encrypt(form.phone, key) : null, form.marketing ? 1 : 0, rep?.code || null, checked.total, expires),
+    ...checked.lines.map((l) => db.prepare('INSERT INTO order_items (order_id, ticket_type_id, name, qty, price_pence) VALUES (?, ?, ?, ?, ?)').bind(orderId, l.id, l.name, l.qty, l.price_pence)),
+  ]);
+  // Two people can press buy for the last tickets at the same moment. Check again now this order is holding its tickets.
+  const after = await stockFor(db, e.id, tickets, route.allocation);
+  const short = checked.lines.find((l) => (after.find((s) => s.id === l.id)?.left ?? 0) < 0);
+  if (short) {
+    await db.prepare("UPDATE orders SET status = 'rejected' WHERE id = ?").bind(orderId).run();
+    return again(`Sorry, ${short.name} sold out while you were booking.`, 409);
+  }
+
+  const origin = new URL(c.req.url).origin;
+  if (!paying) {
+    await finaliseOrder(c.env, orderId, 'free', origin);
+    return c.redirect(`/o/${token}`, 303);
+  }
+  try {
+    const session = await createCheckout(paying.key, {
+      orderId, email: form.email, lines: checked.lines.map((l) => ({ name: `${l.name} · ${e.title}`, unit_pence: l.price_pence, qty: l.qty })),
+      successUrl: `${origin}/o/${token}`, cancelUrl: `${origin}/e/${e.slug}${rep ? `?r=${rep.code}` : ''}`,
+      expiresAt: now() + 31 * 60, description: `${e.title} tickets`,
+    });
+    await db.prepare('UPDATE orders SET stripe_session_id = ?, stripe_url = ? WHERE id = ?').bind(session.id, session.url, orderId).run();
+    return c.redirect(session.url, 303);
+  } catch (err) {
+    await db.prepare("UPDATE orders SET status = 'rejected' WHERE id = ?").bind(orderId).run();
+    console.error('stripe checkout failed', (err as Error).message);
+    return again('We could not start the payment. Nothing has been charged. Please try again.', 502);
+  }
+});
+
+// Turns a paid or free order into tickets: door list, People, sales figures and rep credit. Safe to run twice.
+async function finaliseOrder(env: Env, orderId: string, status: 'paid' | 'free', origin: string) {
+  const db = env.DB;
+  const key = env.ENCRYPTION_KEY;
+  const claimed = await db.prepare("UPDATE orders SET status = ?, paid_at = datetime('now') WHERE id = ? AND status = 'pending'").bind(status, orderId).run();
+  if (!claimed.meta.changes) return false;
+  const o = await db.prepare('SELECT * FROM orders WHERE id = ?').bind(orderId).first<any>();
+  const items = (await db.prepare('SELECT * FROM order_items WHERE order_id = ?').bind(orderId).all<{ name: string; qty: number; price_pence: number }>()).results;
+  const listing = await db.prepare("SELECT * FROM listings WHERE event_id = ? AND platform = 'route'").bind(o.event_id).first<ListingRow>();
+  const name = await openName(o.name_enc, key);
+  const email = await openName(o.email_enc, key);
+  const phone = await openName(o.phone_enc, key);
+  let count = 0;
+  for (const it of items) for (let i = 0; i < it.qty; i++) {
+    await upsertAttendee(db, key, o.brand_id, o.event_id, 'route', { code: ticketCode(), name, email, phone, ticket_type: it.name, admits: 1, order_ref: orderId, marketing: o.marketing ? true : false }, 'sale');
+    count++;
+  }
+  if (listing) {
+    await setTotals(db, listing.id, count, o.total_pence, 'api', 'add');
+    if (o.rep_code) await creditRep(db, listing, o.rep_code, count, o.total_pence);
+  }
+  if (env.RESEND_API_KEY && env.EMAIL_FROM && email) {
+    const ev = await db.prepare('SELECT e.title, e.starts_at, e.venue_name, b.name AS brand FROM events e JOIN brands b ON b.id = e.brand_id WHERE e.id = ?').bind(o.event_id).first<any>();
+    const link = `${origin}/o/${await decrypt(o.token_enc, key)}`;
+    await fetch('https://api.resend.com/emails', {
+      method: 'POST', headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: env.EMAIL_FROM, to: email, subject: `Your tickets: ${ev.title}`,
+        text: `Hi ${name.split(' ')[0]},\n\nYou're in for ${ev.title} on ${ev.starts_at.slice(0, 10)} at ${ev.venue_name}.\n\nYour ${count === 1 ? 'ticket' : `${count} tickets`}: ${link}\n\nShow the code at the door. Keep this link private.\n\n${ev.brand}` }),
+    }).catch((err) => console.error('ticket email failed', err));
+  }
+  return true;
+}
+
+app.get('/o/:token', async (c) => {
+  const db = c.env.DB;
+  const o = await db.prepare('SELECT * FROM orders WHERE token_hash = ?').bind(await sha256(c.req.param('token'))).first<any>();
+  const head = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex' };
+  if (!o) return c.html('<!doctype html><meta name="viewport" content="width=device-width"><title>Not found</title><body style="font-family:system-ui;padding:40px">We could not find these tickets. Check the link in your email.</body>', 404, head);
+  // Stripe sends people back here after paying. Ask Stripe directly rather than wait for its webhook.
+  if (o.status === 'pending' && o.stripe_session_id) {
+    const s = await stripeKey(c, o.brand_id);
+    if (s) {
+      try {
+        const st = await getCheckout(s.key, o.stripe_session_id);
+        if (st.paid && st.orderId === o.id) await finaliseOrder(c.env, o.id, 'paid', new URL(c.req.url).origin);
+        else if (st.status === 'expired') await db.prepare("UPDATE orders SET status = 'expired' WHERE id = ? AND status = 'pending'").bind(o.id).run();
+      } catch (err) { console.error('stripe check failed', (err as Error).message); }
+    }
+  }
+  const fresh = await db.prepare('SELECT status, total_pence, name_enc FROM orders WHERE id = ?').bind(o.id).first<any>();
+  const event = await db.prepare('SELECT e.*, b.name AS brand_name, b.accent AS brand_accent FROM events e JOIN brands b ON b.id = e.brand_id WHERE e.id = ?').bind(o.event_id).first<any>();
+  const tickets = (await db.prepare("SELECT code, ticket_type, checked_in FROM attendees WHERE event_id = ? AND platform = 'route' AND order_ref = ? ORDER BY rowid").bind(o.event_id, o.id).all<any>()).results;
+  const conn = await connectionFor(db, o.brand_id, 'stripe');
+  return c.html(renderOrderPage({ event, brand: { name: event.brand_name, accent: event.brand_accent }, status: fresh.status, buyer: await openName(fresh.name_enc, c.env.ENCRYPTION_KEY),
+    total: fresh.total_pence, tickets, testMode: !conn || JSON.parse(conn.meta || '{}').mode !== 'live' }), 200, head);
+});
+
+// Stripe tells ROUTE a payment went through, even if the buyer closed the page. Signed with the brand's own signing secret.
+app.post('/api/webhooks/stripe/:connectionId', async (c) => {
+  const conn = await c.env.DB.prepare("SELECT * FROM connections WHERE id = ? AND platform = 'stripe'").bind(c.req.param('connectionId')).first<any>();
+  if (!conn) return c.json({ error: 'unknown' }, 404);
+  const secretEnc = JSON.parse(conn.meta || '{}').webhook_secret_enc;
+  if (!secretEnc) return c.json({ error: 'Add the signing secret in ROUTE first.' }, 400);
+  const body = await c.req.text();
+  if (!(await verifyStripeSignature(body, c.req.header('stripe-signature') || '', await decrypt(secretEnc, c.env.ENCRYPTION_KEY)))) return c.json({ error: 'bad signature' }, 400);
+  const evt = JSON.parse(body);
+  if (['checkout.session.completed', 'checkout.session.async_payment_succeeded'].includes(evt.type)) {
+    const s = evt.data?.object || {};
+    const orderId = s.metadata?.order_id || s.client_reference_id;
+    const o = orderId && await c.env.DB.prepare('SELECT id, brand_id, stripe_session_id FROM orders WHERE id = ?').bind(orderId).first<any>();
+    if (o && o.brand_id === conn.brand_id && o.stripe_session_id === s.id && (s.payment_status === 'paid' || s.payment_status === 'no_payment_required')) {
+      await finaliseOrder(c.env, o.id, 'paid', new URL(c.req.url).origin);
+    }
+  } else if (evt.type === 'checkout.session.expired') {
+    const orderId = evt.data?.object?.metadata?.order_id;
+    if (orderId) await c.env.DB.prepare("UPDATE orders SET status = 'expired' WHERE id = ? AND brand_id = ? AND status = 'pending'").bind(orderId, conn.brand_id).run();
+  }
+  return c.json({ received: true });
+});
+
+app.get('/api/events/:id/orders', async (c) => {
+  const event = await ownEvent(c, c.req.param('id'));
+  if (!event) return bad(c, 'Event not found.', 404);
+  const rows = (await c.env.DB.prepare(`SELECT o.id, o.status, o.name_enc, o.total_pence, o.rep_code, o.created_at, o.paid_at, (SELECT SUM(qty) FROM order_items i WHERE i.order_id = o.id) AS tickets
+    FROM orders o WHERE o.event_id = ? AND o.status IN ('paid', 'free') ORDER BY o.rowid DESC LIMIT 500`).bind(event.id).all<any>()).results;
+  const orders = [];
+  for (const r of rows) orders.push({ id: r.id, status: r.status, name: await openName(r.name_enc, c.env.ENCRYPTION_KEY), tickets: r.tickets, total_pence: r.total_pence, rep: r.rep_code, at: r.paid_at || r.created_at });
+  return c.json({ orders });
 });
 
 app.get('/go/:slug/:platform', async (c) => {
@@ -869,6 +1090,9 @@ export async function clearOld(db: D1Database) {
       WHERE p.last_seen < datetime('now', '-' || b.retention_years || ' years'))`),
     db.prepare(`UPDATE attendees SET name_enc = NULL WHERE name_enc IS NOT NULL AND event_id IN (SELECT e.id FROM events e JOIN brands b ON b.id = e.brand_id
       WHERE e.ends_at < strftime('%Y-%m-%dT%H:%M', 'now', '-' || b.retention_years || ' years'))`),
+    // Unpaid orders stop holding tickets after HOLD_MINUTES. After a day their buyer details are removed.
+    db.prepare(`UPDATE orders SET status = 'expired' WHERE status = 'pending' AND expires_at < ?`).bind(now() - 3600),
+    db.prepare(`UPDATE orders SET name_enc = NULL, email_enc = NULL, phone_enc = NULL, token_enc = NULL WHERE status IN ('expired', 'rejected') AND created_at < datetime('now', '-1 day')`),
   ]);
 }
 

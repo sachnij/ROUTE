@@ -273,3 +273,5 @@ body:has(.door) { background: #0b0b0d; }
 .door-note { margin: 0; padding: 12px 16px; border-radius: 14px; background: var(--surface-2); color: var(--muted); font-size: 14px; }
 .door-undo { flex: 1; }
 .door-scan + .door-undo { flex: none; }
+.order-row { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.order-row:last-child { border-bottom: 0; }

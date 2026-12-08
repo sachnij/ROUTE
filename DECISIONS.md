@@ -17,6 +17,11 @@
 | 8 Dec 2026 | Marketing only to people who said yes | PECR. ROUTE records each person's answer from FIXR or the guest list file, and only those who said yes go in the marketing list |
 | 8 Dec 2026 | Door staff get a link for one event, no login, no money or emails shown | Fast to hand out on the night, and limits what a lost phone can reveal |
 | 8 Dec 2026 | Camera scanning: the phone's own reader where it has one, otherwise ROUTE's own copy of the open source ZXing reader (barcode-detector 3.2.5 and zxing-wasm 3.1.8, MIT), served from /vendor/barcode | Sach approved it so iPhones can scan. Nothing loads from another website, and the file matches the official checksum |
+| 8 Dec 2026 | ROUTE sells tickets itself, shown as "ROUTE" next to the other apps | Sach: "focus on ours". No downloading and uploading files: every sale is already on the door list and in People |
+| 8 Dec 2026 | Payments through each brand's own Stripe account, using Stripe's hosted payment page | Money goes straight to the brand, ROUTE never handles card numbers, and each brand keeps its own account as agreed |
+| 8 Dec 2026 | Test keys only until Sach's written yes (PAYMENTS_LIVE) | No payments are switched on without his written yes |
+| 8 Dec 2026 | One QR code per ticket, no ROUTE booking fee for now | Each person can be scanned in separately. Fees are a pricing decision still open |
+| 8 Dec 2026 | Unpaid orders hold tickets for 35 minutes; buyer details on abandoned orders removed after a day | Stops overselling without keeping details of people who never bought |
 | 8 Dec 2026 | No deploy yet | Needs Sach's written yes, a final name and an email provider |
 
 # What changed today (8 December 2026)
@@ -30,4 +35,5 @@
 - iPhone camera scanning added with an open source reader kept inside ROUTE. Tested with a fake camera showing a QR code and the phone's own reader switched off.
 - People page: everyone who bought from the brand across every app, marketing answers, events attended, delete button, time limit setting, and a download of the people who said yes to marketing.
 - FIXR API key request drafted in Gmail for Sach to check and send.
+- ROUTE can now sell tickets itself: buy form on the event page, free tickets, paid tickets through the brand's Stripe account (test mode only), a ticket page with QR codes, Stripe payment confirmations, and an "Orders on ROUTE" list on the event screen. Tested end to end with a pretend Stripe: free order, paid order, payment confirmed by Stripe while the buyer had closed the page, sold out, a forged Stripe message rejected, live keys refused, and scanning a ROUTE ticket at the door. 16 automatic checks pass.
 - Not yet tested against the real FIXR, Eventbrite and Ticket Tailor accounts, because that needs real API keys.

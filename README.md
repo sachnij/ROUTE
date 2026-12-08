@@ -20,6 +20,8 @@ Create an event once, put it live on every ticketing app, and see sales and audi
 - **Reps:** each rep gets a code and their own link. ROUTE shows their views, clicks and, when FIXR has the same promo code set up, the tickets sold with it.
 - **One door list:** every ticket from every app plus your guest list, scanned on any phone. Works offline and syncs between doors. Door staff get a link for one event with no login. Shows how many people came in from each app.
 - **People:** everyone who bought from your brand on any app, with their marketing answer and how many events they came to. Encrypted, kept per brand, removed automatically after a set time.
+- **Sell tickets on ROUTE itself:** pick "ROUTE" as one of the apps. Buyers choose tickets on the event page, give their name and email, and get a page of QR code tickets (also emailed when email is set up). Free tickets need nothing. Paid tickets go through the brand's own Stripe account, so the money goes straight to the brand and card details are only ever typed on Stripe's page. Every sale lands on the door list, in People and in the sales figures at once, and rep links count too. Tickets are held for 35 minutes while someone pays, and the last ticket can never be sold twice.
+- **Test mode only for payments:** ROUTE refuses live Stripe keys until `PAYMENTS_LIVE=yes` is set, which needs Sach's written yes.
 - **Link an existing event:** a FIXR sale that arrives before the event is linked is stored and added once it is.
 
 ## What ROUTE deliberately does not do
@@ -45,6 +47,7 @@ With `DEV_SHOW_CODES=true` the sign in code shows on screen instead of being ema
 1. Choose the final name and domain.
 2. Create the Cloudflare D1 database and R2 bucket, put the database ID in `wrangler.jsonc`.
 3. Set secrets with `wrangler secret put`: `ENCRYPTION_KEY`, `RESEND_API_KEY`, `EMAIL_FROM` (or another email provider).
+   Only after a written yes for real payments: set `PAYMENTS_LIVE` to `yes`. Never set `STRIPE_API_BASE` on the live site; it is only for testing with a pretend Stripe.
 4. Deploy with `wrangler deploy`.
 5. Privacy notice, terms, and a data processing agreement for organisers.
 
@@ -56,5 +59,7 @@ With `DEV_SHOW_CODES=true` the sign in code shows on screen instead of being ema
 - API keys are encrypted with AES-GCM before they are stored.
 
 ## Open source parts
+
+- `qrcode-generator` 2.0.4 (MIT): draws the QR codes on ROUTE tickets, on ROUTE's own server.
 
 - `public/vendor/barcode/`: barcode-detector 3.2.5 and zxing-wasm 3.1.8 (MIT licence, see the licence files there), built on ZXing-C++ (Apache 2.0). Used for camera scanning on phones without a built in barcode reader, such as iPhones. Loaded only when someone presses Scan.

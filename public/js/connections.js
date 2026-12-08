@@ -5,7 +5,8 @@ export async function connectionsView() {
   const b = brand();
   const { connections } = await api(`/api/brands/${b.id}/connections`);
   const reload = () => go('#/connections');
-  const auto = state.platforms.filter((p) => p.publish === 'api');
+  const auto = state.platforms.filter((p) => p.publish === 'api' && p.kind !== 'payments' && p.id !== 'route');
+  const payments = state.platforms.filter((p) => p.kind === 'payments');
   const assisted = state.platforms.filter((p) => p.publish !== 'api');
 
   const autoCard = (p) => {
@@ -19,6 +20,7 @@ export async function connectionsView() {
         save.addEventListener('click', busy(save, async () => { await api(`/api/brands/${b.id}/connections/${p.id}`, { method: 'PATCH', body: { [f.key]: inp.value } }); toast('Saved'); }));
         body.append(h('label', { class: 'small' }, f.label, h('span', { class: 'hint' }, f.help), h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, inp, save)));
       }
+      if (p.id === 'stripe') body.append(stripeWebhook(b, c));
       if (p.sales.includes('webhook')) body.append(h('p', { class: 'small muted' }, c.has_webhook ? 'Live sales link set up. To see it again, reconnect.' : ''));
       const off = h('button', { class: 'small danger' }, 'Disconnect');
       off.addEventListener('click', busy(off, async () => { await api(`/api/brands/${b.id}/connections/${p.id}`, { method: 'DELETE' }); toast(`${p.name} disconnected`); reload(); }));
@@ -39,6 +41,9 @@ export async function connectionsView() {
   return h('div', { class: 'stack-l' },
     h('div', { class: 'stack', style: { gap: '6px' } }, h('h1', {}, 'Connections'), h('p', { class: 'muted' }, `Apps connected to ${b.name}. Keys are encrypted and never shown again after you save them. Disconnect any time.`)),
     h('section', { class: 'stack' }, h('h2', {}, 'Publish automatically'), h('div', { class: 'grid-3' }, auto.map(autoCard))),
+    h('section', { class: 'stack' }, h('h2', {}, 'Take payments'),
+      h('p', { class: 'muted small' }, 'To sell paid tickets on your own ROUTE event page, connect your Stripe account. Money goes straight to you. Free tickets need nothing.'),
+      h('div', { class: 'grid-3' }, payments.map(autoCard))),
     h('section', { class: 'stack' }, h('h2', {}, 'Post with a copy and paste pack'),
       h('p', { class: 'muted small' }, 'These apps do not let other software create events yet. ROUTE fills in every field so posting takes about two minutes, then you upload their sales file to see your numbers here.'),
       h('div', { class: 'grid-3' }, assisted.map(assistedCard))));
@@ -75,4 +80,21 @@ function connect(p, reload) {
       } else { m.close(); toast(`${p.name} connected`); reload(); }
     } catch (e) { err.textContent = e.message; }
   }));
+}
+
+// Optional: lets Stripe confirm payments even if a buyer closes the page before coming back.
+function stripeWebhook(b, c) {
+  const secret = h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: c.has?.webhook_secret ? 'Saved. Paste a new one to replace it' : 'whsec_' });
+  const save = h('button', { class: 'small' }, 'Save');
+  save.addEventListener('click', busy(save, async () => {
+    if (!secret.value.trim()) return;
+    await api(`/api/brands/${b.id}/connections/stripe`, { method: 'PATCH', body: { webhook_secret: secret.value.trim() } });
+    secret.value = ''; secret.placeholder = 'Saved. Paste a new one to replace it'; toast('Signing secret saved');
+  }));
+  return h('details', { class: 'stack small' },
+    h('summary', {}, c.has?.webhook_secret ? 'Payment confirmations: on' : 'Turn on payment confirmations (recommended)'),
+    h('p', { class: 'small muted' }, 'In Stripe open Developers, then Webhooks, and add an endpoint with this address. Choose the events checkout.session.completed and checkout.session.expired. Then paste the signing secret here.'),
+    h('div', { class: 'mono' }, c.stripe_webhook_url),
+    h('button', { class: 'small', onclick: () => copy(c.stripe_webhook_url) }, icon('copy'), 'Copy address'),
+    h('label', { class: 'small' }, 'Signing secret', h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, secret, save)));
 }

@@ -144,3 +144,54 @@ test('marketing answers and row tidying', () => {
   assert.equal(normaliseRow({ email: 'not an email', name: 'Jo' })!.email, '');
   assert.equal(normaliseRow({}), null);
 });
+
+// ---------------------------------------------------------------- selling on ROUTE
+import { checkOrder, parseBuyForm, renderBuy, ticketCode, qrSvg } from '../src/sell.ts';
+import { verifyStripeSignature, keyMode } from '../src/stripe.ts';
+
+test('ROUTE orders: stock, limits, details and age are checked', () => {
+  const stock = [{ id: 'a', name: 'Early bird', price_pence: 1000, left: 2 }, { id: 'b', name: 'General', price_pence: 1500, left: 0 }];
+  const base = { name: 'Ada Lovelace', email: 'ada@example.com', phone: '', marketing: false, age_ok: true, rep: '', trap: '' };
+  assert.match((checkOrder({ ...base, qty: {} }, stock, null) as any).error, /how many/);
+  assert.match((checkOrder({ ...base, qty: { a: 3 } }, stock, null) as any).error, /Only 2/);
+  assert.match((checkOrder({ ...base, qty: { b: 1 } }, stock, null) as any).error, /sold out/);
+  assert.match((checkOrder({ ...base, email: 'nope', qty: { a: 1 } }, stock, null) as any).error, /email/);
+  assert.match((checkOrder({ ...base, age_ok: false, qty: { a: 1 } }, stock, 18) as any).error, /18 or over/);
+  const ok = checkOrder({ ...base, qty: { a: 2 } }, stock, 18) as any;
+  assert.equal(ok.total, 2000);
+  assert.equal(ok.lines[0].qty, 2);
+});
+
+test('ROUTE buy form: marketing is never pre-ticked and values are escaped', () => {
+  const f = parseBuyForm({ q_a: '2', q_b: '0', name: ' Ada ', email: 'ADA@Example.com', marketing: 'yes', website: '' });
+  assert.deepEqual(f.qty, { a: 2 });
+  assert.equal(f.email, 'ada@example.com');
+  assert.equal(f.marketing, true);
+  const html = renderBuy({ slug: 's', stock: [{ id: 'a', name: '<b>VIP</b>', price_pence: 500, left: 5 }], minAge: 18, brand: 'Club', testMode: true, ended: false, values: { name: '"><script>' } });
+  assert.ok(!html.includes('<b>VIP</b>') && html.includes('&lt;b&gt;VIP'));
+  assert.ok(!html.includes('"><script>'));
+  assert.match(html, /name="marketing" value="yes">/);
+  assert.match(html, /Test mode/);
+});
+
+test('ROUTE ticket codes and QR codes', () => {
+  const codes = new Set(Array.from({ length: 500 }, ticketCode));
+  assert.equal(codes.size, 500);
+  for (const c of codes) assert.match(c, /^R[A-HJ-NP-Z2-9]{10}$/);
+  assert.match(qrSvg('RABCDEFGHJK'), /^<svg role="img" aria-label="Ticket code RABCDEFGHJK"/);
+});
+
+test('Stripe: only test keys by default, signatures checked', async () => {
+  assert.equal(keyMode('sk_test_abc'), 'test');
+  assert.equal(keyMode('rk_live_abc'), 'live');
+  assert.equal(keyMode('pk_test_abc'), null);
+  const secret = 'whsec_testing';
+  const body = '{"type":"checkout.session.completed"}';
+  const t = 1_800_000_000;
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const mac = Buffer.from(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${t}.${body}`))).toString('hex');
+  assert.equal(await verifyStripeSignature(body, `t=${t},v1=${mac}`, secret, t + 10), true);
+  assert.equal(await verifyStripeSignature(body + ' ', `t=${t},v1=${mac}`, secret, t + 10), false);
+  assert.equal(await verifyStripeSignature(body, `t=${t},v1=${mac}`, secret, t + 1000), false);
+  assert.equal(await verifyStripeSignature(body, `t=${t},v1=${mac}`, 'whsec_other', t + 10), false);
+});

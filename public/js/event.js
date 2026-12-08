@@ -89,7 +89,7 @@ export async function eventView(id) {
       h('div', { class: 'stack' }, h('h3', {}, 'Top areas'), bars(d.audience.area)))
       : h('p', { class: 'muted' }, 'Gender, age and area appear here from Eventbrite, from the FIXR webhook, or from a sales file. ROUTE only keeps the totals, never names or emails.'));
 
-  return h('div', { class: 'stack-l' }, header, channels, pageSection(d, reload), sales, audience, await doorSection(d, reload), repsSection(d, reload), contentPack(d),
+  return h('div', { class: 'stack-l' }, header, channels, pageSection(d, reload), sales, audience, await doorSection(d, reload), await ordersSection(d), repsSection(d, reload), contentPack(d),
     !cancelled ? h('section', { class: 'row' }, cancelButton(id, reload)) : null);
 }
 
@@ -111,7 +111,8 @@ function cancelButton(id, reload) {
 
 function listingCard(l, d, reload) {
   const p = P(l.platform);
-  const connected = d.connections.some((c) => c.platform === l.platform);
+  const own = l.platform === 'route';
+  const connected = own || d.connections.some((c) => c.platform === l.platform);
   const auto = p.publish === 'api';
   const actions = h('div', { class: 'row' });
   const live = ['live', 'posted'].includes(l.status);
@@ -128,7 +129,7 @@ function listingCard(l, d, reload) {
     }
   }
   if (!auto || l.status === 'needs_update') actions.append(h('button', { class: 'small', onclick: () => openPack(l, p, reload) }, live || l.status === 'needs_update' ? 'Open pack' : 'Post it'));
-  if (auto && live && l.external_id) {
+  if (auto && live && l.external_id && !own) {
     const r = h('button', { class: 'small' }, 'Refresh sales');
     r.addEventListener('click', busy(r, async () => { await api(`/api/listings/${l.id}/refresh`, { method: 'POST' }); toast('Sales updated'); reload(); }));
     actions.append(r);
@@ -147,11 +148,11 @@ function listingCard(l, d, reload) {
 
   return h('div', { class: 'card platform-card' },
     h('div', { class: 'head' }, h('h3', {}, p.name), statusPill(l.status)),
-    h('p', { class: 'muted small' }, auto ? (connected ? 'Publishes automatically' : 'Not connected yet') : 'Copy and paste pack'),
+    h('p', { class: 'muted small' }, own ? 'Sold on your own event page. Sales land on the door list straight away.' : auto ? (connected ? 'Publishes automatically' : 'Not connected yet') : 'Copy and paste pack'),
     l.allocation ? h('p', { class: 'small' }, `${num(l.allocation)} tickets on this app`) : h('p', { class: 'small muted' }, 'All tickets offered'),
     l.error ? h('p', { class: 'notice bad small' }, l.error) : null,
     l.status === 'needs_update' && !l.error ? h('p', { class: 'notice warn small' }, 'You changed the event. Update it on this app too.') : null,
-    l.external_url ? h('a', { class: 'small', href: l.external_url, target: '_blank', rel: 'noopener' }, icon('out'), ' View on ', p.name) : null,
+    l.external_url ? h('a', { class: 'small', href: l.external_url, target: '_blank', rel: 'noopener' }, icon('out'), own ? ' Open your ticket page' : ` View on ${p.name}`) : null,
     actions);
 }
 
@@ -202,7 +203,7 @@ function uploadSales(l, p, event, reload) {
 function pageSection(d, reload) {
   const { page } = d;
   const url = page.slug ? `${location.origin}/e/${page.slug}` : '';
-  const liveLinks = d.listings.filter((l) => l.external_url && ['live', 'posted', 'needs_update'].includes(l.status) && P(l.platform).kind === 'ticketing');
+  const liveLinks = d.listings.filter((l) => l.external_url && ['live', 'posted', 'needs_update'].includes(l.status) && P(l.platform).kind === 'ticketing' && l.platform !== 'route');
   const toggle = h('button', { class: page.live ? 'small' : 'small primary' }, page.live ? 'Turn page off' : 'Turn on event page');
   toggle.addEventListener('click', busy(toggle, async () => { await api(`/api/events/${d.event.id}/page`, { method: 'POST', body: { live: !page.live } }); reload(); }));
   return h('section', { class: 'card stack' },
@@ -211,7 +212,7 @@ function pageSection(d, reload) {
     page.live ? h('div', { class: 'stack' },
       h('div', { class: 'mono' }, url),
       h('div', { class: 'row' }, h('button', { class: 'small', onclick: () => copy(url) }, icon('copy'), 'Copy link'), h('a', { class: 'btn small', href: url, target: '_blank', rel: 'noopener' }, icon('out'), 'Open page'), toggle),
-      !liveLinks.length ? h('p', { class: 'notice warn small' }, 'No ticket links yet. Publish to an app, or paste the link when you mark an app as posted.') : null,
+      !liveLinks.length && !d.listings.some((l) => l.platform === 'route' && l.status === 'live') ? h('p', { class: 'notice warn small' }, 'No ticket links yet. Publish to an app, or paste the link when you mark an app as posted.') : null,
       h('div', { class: 'grid-3' },
         h('div', { class: 'tile' }, h('span', { class: 'muted small' }, 'Page views'), h('span', { class: 'big' }, num(page.views)), h('span', { class: 'src' }, 'Counted by ROUTE, no cookies')),
         ...liveLinks.map((l) => h('div', { class: 'tile' }, h('span', { class: 'muted small' }, `Clicks to ${platformName(l.platform)}`), h('span', { class: 'big' }, num(page.clicks[l.platform] || 0)), h('span', { class: 'src' }, 'From the event page')))))
@@ -241,6 +242,21 @@ function repsSection(d, reload) {
       : h('p', { class: 'muted small' }, 'No reps yet.'),
     !d.page.live && d.reps.length ? h('p', { class: 'notice warn small' }, 'Turn on the event page to give reps their links.') : null,
     h('div', { class: 'grid-2' }, name, code), err, h('div', {}, add));
+}
+
+// Orders taken on ROUTE itself. Other apps keep their own order lists.
+async function ordersSection(d) {
+  if (!d.listings.some((l) => l.platform === 'route')) return null;
+  const { orders } = await api(`/api/events/${d.event.id}/orders`);
+  const tickets = orders.reduce((n, o) => n + (o.tickets || 0), 0);
+  const takings = orders.reduce((n, o) => n + (o.total_pence || 0), 0);
+  return h('section', { class: 'card stack' },
+    h('div', { class: 'row between' }, h('h2', {}, 'Orders on ROUTE'), orders.length ? h('span', { class: 'muted small' }, `${num(tickets)} ${tickets === 1 ? 'ticket' : 'tickets'} · ${money(takings)}`) : null),
+    orders.length ? h('div', { class: 'stack', style: { gap: '0' } }, orders.slice(0, 50).map((o) => h('div', { class: 'row between order-row' },
+      h('span', {}, h('b', {}, o.name || 'Name removed'), h('span', { class: 'muted small' }, ` · ${o.tickets} ${o.tickets === 1 ? 'ticket' : 'tickets'}${o.rep ? ` · rep ${o.rep}` : ''}`)),
+      h('span', { class: 'small' }, o.total_pence ? money(o.total_pence) : 'Free'))))
+      : h('p', { class: 'muted small' }, 'No orders yet. Share your event page link to start selling.'),
+    orders.length > 50 ? h('p', { class: 'muted small' }, `Showing the latest 50 of ${num(orders.length)}.`) : null);
 }
 
 async function doorSection(d, reload) {

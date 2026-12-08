@@ -9,7 +9,7 @@ export interface ConnectField { key: string; label: string; help: string; secret
 export interface Platform {
   id: string;
   name: string;
-  kind: 'ticketing' | 'social';
+  kind: 'ticketing' | 'social' | 'payments';
   publish: PublishMode;
   sales: SalesMode[];
   connect: ConnectField[];        // empty = nothing to connect
@@ -21,6 +21,24 @@ export interface Platform {
 }
 
 export const PLATFORMS: Platform[] = [
+  {
+    id: 'route', name: 'ROUTE', kind: 'ticketing', publish: 'api', sales: ['api'],
+    connect: [],
+    getAccess: 'Nothing to set up for free tickets. To sell paid tickets, connect your Stripe account in Connections.',
+    salesNote: 'Sold on your ROUTE event page. Every sale goes straight onto the door list and into People, with nothing to download.',
+    canUpdate: true, canCancel: true,
+  },
+  {
+    id: 'stripe', name: 'Stripe', kind: 'payments', publish: 'api', sales: [],
+    connect: [
+      { key: 'secret_key', label: 'Stripe secret key', help: 'Use a test key for now. It starts sk_test_ or rk_test_. Live keys stay switched off until payments are approved.', secret: true },
+      { key: 'webhook_secret', label: 'Stripe webhook signing secret', help: 'Optional. It starts whsec_. It lets Stripe confirm a payment even if the buyer closes the page.', secret: true, optional: true },
+    ],
+    getAccess: 'In your Stripe dashboard open Developers, then API keys, and copy the secret key. Each brand uses its own Stripe account, so money goes straight to that brand.',
+    dashboardUrl: 'https://dashboard.stripe.com',
+    salesNote: 'Payments for tickets sold on ROUTE.',
+    canUpdate: false, canCancel: false,
+  },
   {
     id: 'fixr', name: 'FIXR', kind: 'ticketing', publish: 'api', sales: ['api', 'webhook'],
     connect: [
