@@ -54,3 +54,7 @@ With `DEV_SHOW_CODES=true` the sign in code shows on screen instead of being ema
 - Plain HTML, CSS and JavaScript in `public/`, no framework and no third party scripts.
 - `src/platforms/` holds one file per ticketing app, written against each app's official docs (checked 8 December 2026).
 - API keys are encrypted with AES-GCM before they are stored.
+
+## Open source parts
+
+- `public/vendor/barcode/`: barcode-detector 3.2.5 and zxing-wasm 3.1.8 (MIT licence, see the licence files there), built on ZXing-C++ (Apache 2.0). Used for camera scanning on phones without a built in barcode reader, such as iPhones. Loaded only when someone presses Scan.

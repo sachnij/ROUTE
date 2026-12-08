@@ -16,7 +16,7 @@
 | 8 Dec 2026 | Personal details encrypted, removed 3 years after a person's last event (brand can choose 1 to 6), delete button for anyone who asks | UK GDPR storage limitation and right to erasure. "Forever" is not allowed |
 | 8 Dec 2026 | Marketing only to people who said yes | PECR. ROUTE records each person's answer from FIXR or the guest list file, and only those who said yes go in the marketing list |
 | 8 Dec 2026 | Door staff get a link for one event, no login, no money or emails shown | Fast to hand out on the night, and limits what a lost phone can reveal |
-| 8 Dec 2026 | Camera scanning uses the browser's own reader (Chrome on Android). iPhone staff search by name for now | No third party scripts without Sach's approval |
+| 8 Dec 2026 | Camera scanning: the phone's own reader where it has one, otherwise ROUTE's own copy of the open source ZXing reader (barcode-detector 3.2.5 and zxing-wasm 3.1.8, MIT), served from /vendor/barcode | Sach approved it so iPhones can scan. Nothing loads from another website, and the file matches the official checksum |
 | 8 Dec 2026 | No deploy yet | Needs Sach's written yes, a final name and an email provider |
 
 # What changed today (8 December 2026)
@@ -27,6 +27,7 @@
 - Added later today: a public event page for each event (one link listing every app selling it, with Google event data), and reps with their own links. ROUTE counts page views, clicks to each app per rep, and FIXR tickets sold with the rep's code. 9 automatic checks pass.
 - Design ideas from the Design DNA folder in Google Drive applied: quick action buttons on the home screen, a "Sales by app" section styled like bank balances, and a month calendar of events with tickets sold on each date. On phones the calendar shows dots plus a list of that month's events.
 - One door list built: FIXR tickets added automatically as they sell (with buyer details from FIXR's sale message), guest list files from any app, a guest list with plus ones, a phone scanner that works offline and syncs between doors, door staff links, and turnout by app. FIXR's own scanner also counts towards turnout.
+- iPhone camera scanning added with an open source reader kept inside ROUTE. Tested with a fake camera showing a QR code and the phone's own reader switched off.
 - People page: everyone who bought from the brand across every app, marketing answers, events attended, delete button, time limit setting, and a download of the people who said yes to marketing.
 - FIXR API key request drafted in Gmail for Sach to check and send.
 - Not yet tested against the real FIXR, Eventbrite and Ticket Tailor accounts, because that needs real API keys.

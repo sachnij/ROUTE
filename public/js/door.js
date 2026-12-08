@@ -5,6 +5,33 @@ import { platformName } from './app.js';
 
 const POLL_MS = 5000;
 
+const FORMATS = ['qr_code', 'code_128', 'code_39', 'ean_13', 'pdf417', 'aztec', 'data_matrix'];
+
+// Uses the phone's own barcode reader where it has one (Chrome on Android). Otherwise, for example on
+// iPhone, loads ROUTE's own copy of the open source ZXing reader from /vendor/barcode. Nothing loads from
+// another website.
+async function makeDetector() {
+  if ('BarcodeDetector' in window) {
+    try {
+      const have = await window.BarcodeDetector.getSupportedFormats();
+      const want = FORMATS.filter((f) => have.includes(f));
+      if (want.includes('qr_code')) return new window.BarcodeDetector({ formats: want });
+    } catch { /* fall through to ROUTE's own reader */ }
+  }
+  if (!window.BarcodeDetectionAPI) {
+    await new Promise((ok, fail) => {
+      const el = document.createElement('script');
+      el.src = '/vendor/barcode/barcode-detector.js';
+      el.onload = ok; el.onerror = () => fail(new Error('Scanner could not load'));
+      document.head.append(el);
+    });
+  }
+  const api = window.BarcodeDetectionAPI;
+  api.setZXingModuleOverrides({ locateFile: (path, prefix) => (path.endsWith('.wasm') ? `/vendor/barcode/${path}` : prefix + path) });
+  await api.prepareZXingModule({ fireImmediately: true });
+  return new api.BarcodeDetector({ formats: FORMATS });
+}
+
 export async function doorView(scope) {
   // scope is { eventId } for the organiser or { token } for door staff.
   const base = scope.token ? `/api/door/${scope.token}` : `/api/events/${scope.eventId}/door`;
@@ -46,8 +73,8 @@ export async function doorView(scope) {
   const results = h('div', { class: 'door-results' });
   const video = h('video', { playsinline: '', muted: '', class: 'door-video' });
   const camWrap = h('div', { class: 'door-cam', hidden: true }, video, h('div', { class: 'door-frame', 'aria-hidden': 'true' }));
-  const canScan = 'BarcodeDetector' in window;
-  const scanBtn = h('button', { class: 'door-scan primary', type: 'button', disabled: !canScan }, icon('scan'), h('span', {}, 'Scan tickets'));
+  const canScan = !!navigator.mediaDevices?.getUserMedia;
+  const scanBtn = h('button', { class: 'door-scan', type: 'button', disabled: !canScan }, icon('scan'), h('span', {}, 'Scan tickets'));
   const undoBtn = h('button', { class: 'door-undo', type: 'button', hidden: true }, 'Undo last');
 
   // ------------------------------------------------------------ helpers
@@ -173,14 +200,18 @@ export async function doorView(scope) {
   let stream = null, detector = null, lastCode = '', lastAt = 0, scanning = false;
   async function startCam() {
     try {
-      detector = detector || new window.BarcodeDetector({ formats: ['qr_code', 'code_128', 'code_39', 'ean_13', 'pdf417', 'aztec', 'data_matrix'] });
+      scanBtn.querySelector('span').textContent = 'Starting camera…';
+      detector = detector || await makeDetector();
       stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
       video.srcObject = stream; await video.play();
       camWrap.hidden = false; scanning = true;
       scanBtn.querySelector('span').textContent = 'Stop scanning';
       loop();
-    } catch {
-      flash('bad', 'Camera not available', 'Allow camera access in your browser settings, or search by name.');
+    } catch (e) {
+      scanBtn.querySelector('span').textContent = 'Scan tickets';
+      stream?.getTracks().forEach((t) => t.stop()); stream = null;
+      if (/scanner could not load|wasm|fetch/i.test(String(e?.message))) flash('bad', 'Scanner could not start', 'Check the signal, then try again. You can still search by name.');
+      else flash('bad', 'Camera not available', 'Allow camera access in your browser settings, or search by name.');
     }
   }
   function stopCam() {
@@ -224,7 +255,7 @@ export async function doorView(scope) {
     h('div', { class: 'door-count' }, h('div', {}, countBig, countOf), h('div', { class: 'door-bar' }, bar)),
     banner,
     h('div', { class: 'door-actions' }, canScan ? scanBtn : null, undoBtn),
-    canScan ? null : h('p', { class: 'door-note' }, 'Camera scanning does not work in this browser yet. Search by name or type the ticket code. Chrome on Android can scan.'),
+    canScan ? null : h('p', { class: 'door-note' }, 'This browser cannot use the camera. Search by name or type the ticket code instead.'),
     camWrap,
     search,
     results);
