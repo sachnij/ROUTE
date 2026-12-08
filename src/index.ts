@@ -541,6 +541,8 @@ app.get('/api/events/:id/pack/:platform', async (c) => {
   const listing = listings.find((l) => l.platform === c.req.param('platform')) || null;
   const links = listings.filter((l) => l.external_url && ['live', 'posted'].includes(l.status) && byId(l.platform)?.kind === 'ticketing')
     .map((l) => ({ name: byId(l.platform)!.name, url: l.external_url! }));
+  const ev = event as any;
+  if (ev.page_live && ev.slug) links.unshift({ name: 'All ticket options', url: `${new URL(c.req.url).origin}/e/${ev.slug}` });
   return c.json(buildPack(c.req.param('platform'), event, await ticketsFor(c.env.DB, event.id), listing, links));
 });
 

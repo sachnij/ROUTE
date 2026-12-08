@@ -102,3 +102,13 @@ test('public event page escapes text and carries Google event data', () => {
   assert.equal(ld.offers[0].price, '8.00');
   assert.equal(ld.offers[0].url, 'https://fixr.co/event/1');
 });
+
+test('every browser script parses', async () => {
+  const { readdirSync, readFileSync } = await import('node:fs');
+  const vm = await import('node:vm');
+  for (const f of readdirSync(new URL('../public/js/', import.meta.url))) {
+    if (!f.endsWith('.js')) continue;
+    const src = readFileSync(new URL(`../public/js/${f}`, import.meta.url), 'utf8');
+    assert.doesNotThrow(() => new vm.SourceTextModule(src), `${f} has a syntax error`);
+  }
+});

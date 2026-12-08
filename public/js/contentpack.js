@@ -62,18 +62,21 @@ function draw(canvas, size, e, img, accent) {
 
 export function captions(d) {
   const e = d.event;
-  const links = d.listings.filter((l) => l.external_url && ['live', 'posted'].includes(l.status));
+  const links = d.listings.filter((l) => l.external_url && ['live', 'posted', 'needs_update'].includes(l.status) && state.platforms.find((p) => p.id === l.platform)?.kind !== 'social');
+  const page = d.page?.live && d.page.slug ? `${location.origin}/e/${d.page.slug}` : '';
   const from = d.tickets.length ? Math.min(...d.tickets.map((t) => t.price_pence)) : 0;
   const when = `${fmtDate(e.starts_at, { weekday: 'long', day: 'numeric', month: 'long' })}, ${fmtTime(e.starts_at)} to ${fmtTime(e.ends_at)}`;
   const where = [e.venue_name, e.city].filter(Boolean).join(', ');
   const tag = (s) => '#' + s.replace(/[^a-z0-9]/gi, '');
   const tags = [e.genre && tag(e.genre), e.city && tag(e.city)].filter(Boolean).join(' ');
   const price = from ? `Tickets from ${money(from)}` : 'Free entry';
-  const linkLine = links.length === 1 ? `Tickets: ${links[0].external_url}` : links.length ? 'Tickets via the link in bio' : 'Tickets via the link in bio';
+  const name = (l) => state.platforms.find((p) => p.id === l.platform)?.name || l.platform;
+  const fbLinks = page ? `\nAll ticket options: ${page}` : links.length ? '\n' + links.map((l) => `${name(l)}: ${l.external_url}`).join('\n') : '';
+  const short = page || links[0]?.external_url || '';
   return [
-    { label: 'Instagram and TikTok', text: `${e.title}\n${when}\n${where}\n\n${price}. ${linkLine}.${e.min_age ? `\n${e.min_age}+` : ''}\n\n${tags}`.trim() },
-    { label: 'Facebook', text: `${e.title}\n\n${when} at ${where}.\n\n${e.description.split('\n\n')[0] || ''}\n\n${price}.${links.length ? '\n' + links.map((l) => `${state.platforms.find((p) => p.id === l.platform)?.name}: ${l.external_url}`).join('\n') : ''}`.trim() },
-    { label: 'X and short text', text: `${e.title}, ${fmtDate(e.starts_at)} at ${where}. ${price}.${links[0] ? ` ${links[0].external_url}` : ''}`.slice(0, 270) },
+    { label: 'Instagram and TikTok', text: `${e.title}\n${when}\n${where}\n\n${price}. Tickets via the link in bio.${e.min_age ? `\n${e.min_age}+` : ''}\n\n${tags}`.trim() },
+    { label: 'Facebook', text: `${e.title}\n\n${when} at ${where}.\n\n${e.description.split('\n\n')[0] || ''}\n\n${price}.${fbLinks}`.trim() },
+    { label: 'X and short text', text: `${e.title}, ${fmtDate(e.starts_at)} at ${where}. ${price}.${short ? ` ${short}` : ''}`.slice(0, 270) },
   ];
 }
 
