@@ -1,0 +1,23 @@
+{
+  "name": "route",
+  "version": "1.0.0",
+  "description": "",
+  "scripts": {
+    "dev": "wrangler dev",
+    "db": "wrangler d1 migrations apply route --local",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc"
+  },
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "hono": "^4.13.24"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261207.1",
+    "typescript": "^7.0.2",
+    "wrangler": "^4.171.1"
+  },
+  "private": true,
+  "type": "module"
+}

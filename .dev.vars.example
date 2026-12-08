@@ -1,0 +1,8 @@
+# Copy to .dev.vars for local development. Never commit the real file.
+# 32 random bytes, base64. Generate with: openssl rand -base64 32
+ENCRYPTION_KEY=
+# Local only: shows the sign in code on screen instead of emailing it
+DEV_SHOW_CODES=true
+# Optional: Resend API key for sending sign in codes by email
+RESEND_API_KEY=
+EMAIL_FROM=
