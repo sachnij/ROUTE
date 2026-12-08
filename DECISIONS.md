@@ -20,4 +20,6 @@
 - Built the first working version of ROUTE: sign in, brands, new event flow, publishing to FIXR, Eventbrite and Ticket Tailor, copy and paste packs, sales file upload, FIXR live sales, dashboard, event page, content pack, connections.
 - Tested: 8 automatic checks pass; full click through tested on phone, iPad, laptop and desktop sizes with no errors; light and dark mode.
 - Added later today: a public event page for each event (one link listing every app selling it, with Google event data), and reps with their own links. ROUTE counts page views, clicks to each app per rep, and FIXR tickets sold with the rep's code. 9 automatic checks pass.
+- Design ideas from the Design DNA folder in Google Drive applied: quick action buttons on the home screen, a "Sales by app" section styled like bank balances, and a month calendar of events with tickets sold on each date. On phones the calendar shows dots plus a list of that month's events.
+- FIXR API key request drafted in Gmail for Sach to check and send.
 - Not yet tested against the real FIXR, Eventbrite and Ticket Tailor accounts, because that needs real API keys.

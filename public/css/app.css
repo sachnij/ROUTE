@@ -188,3 +188,43 @@ a svg, button svg, .btn svg { width: 18px; height: 18px; flex: none; vertical-al
 .choice { justify-content: stretch; justify-items: start; }
 .choice .pill { justify-self: start; }
 @media (min-width: 861px) { main { margin: 0 auto; } }
+
+/* Quick actions row */
+.quicks { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }
+.quick { display: inline-flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 16px 0 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--text); text-decoration: none; font-weight: 600; white-space: nowrap; }
+.quick .qi { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--surface-2); }
+.quick.primary { background: var(--text); color: var(--bg); border-color: var(--text); }
+.quick.primary .qi { background: var(--accent); color: #fff; }
+.quick:hover { border-color: var(--text); }
+
+/* Sales by app, like account balances */
+.apps-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+.app-bal { display: grid; gap: 6px; padding: 16px; border: 1px solid var(--line); border-radius: 18px; }
+.app-bal .bar { height: 6px; border-radius: 6px; background: var(--surface-2); overflow: hidden; }
+.app-bal .bar i { display: block; height: 100%; background: var(--accent); border-radius: 6px; }
+
+/* List and calendar switch */
+.segs { display: inline-flex; width: fit-content; justify-self: start; padding: 4px; border-radius: 999px; background: var(--surface-2); align-self: start; }
+.seg { min-height: 40px; min-width: 96px; display: grid; place-items: center; padding: 0 16px; border-radius: 999px; color: var(--muted); text-decoration: none; font-weight: 600; }
+.seg.on { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+
+/* Month calendar */
+.cal-head, .cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.cal-head span { font-size: 12px; font-weight: 600; color: var(--muted); text-align: center; }
+.cal-cell { min-height: 96px; border: 1px solid var(--line); border-radius: 14px; padding: 8px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.cal-cell.empty { border: 0; }
+.cal-cell.today { border-color: var(--accent); }
+.cal-cell.today .cal-n { background: var(--accent); color: #fff; }
+.cal-n { font-size: 13px; font-weight: 600; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%; }
+.cal-ev { display: grid; gap: 2px; padding: 6px 8px; border-radius: 10px; background: var(--surface-2); color: var(--text); text-decoration: none; font-size: 12px; border-left: 3px solid var(--accent); min-width: 0; }
+.cal-ev b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cal-ev span { color: var(--muted); }
+.cal-ev.cancelled { opacity: .55; text-decoration: line-through; border-left-color: var(--muted); }
+@media (max-width: 700px) {
+  .cal-head, .cal { gap: 3px; }
+  .cal-cell { min-height: 56px; padding: 4px; border-radius: 10px; align-items: center; }
+  .cal-ev { width: 10px; height: 10px; padding: 0; border: 0; border-radius: 50%; background: var(--accent); }
+  .cal-ev b, .cal-ev span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+}
+
+.app-bal .big { font-size: 28px; font-weight: 750; letter-spacing: -0.02em; line-height: 1.1; }

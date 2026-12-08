@@ -26,7 +26,7 @@ const routes = [
   [/^#\/signin$/, signinView, { bare: true }],
   [/^#\/welcome$/, welcomeView, { bare: true }],
   [/^#\/$|^$|^#$/, homeView, { nav: 'home' }],
-  [/^#\/events$/, eventsView, { nav: 'events' }],
+  [/^#\/events(\?.*)?$/, eventsView, { nav: 'events' }],
   [/^#\/new$/, () => wizardView(), { nav: 'new' }],
   [/^#\/events\/([\w-]+)\/edit$/, (m) => wizardView(m[1]), { nav: 'events' }],
   [/^#\/events\/([\w-]+)$/, (m) => eventView(m[1]), { nav: 'events' }],
@@ -222,11 +222,45 @@ async function homeView() {
       tile('Tickets sold', num(s.tickets_sold), salesSrc),
       tile('Money taken', money(s.gross_pence), s.sales_sources.length ? 'Face value, before app fees' : salesSrc),
       tile('Apps connected', num(s.apps_connected), h('a', { href: '#/connections' }, 'Manage connections'))),
+    quickActions(data),
     h('section', { class: 'stack' }, h('h2', {}, 'This week'), weekStrip(data.events)),
+    byApp(upcoming),
     h('section', { class: 'card stack' },
       h('div', { class: 'row between' }, h('h2', {}, 'Upcoming events'), h('a', { class: 'btn small', href: '#/new' }, icon('plus'), 'New event')),
       upcoming.length ? h('div', { class: 'list' }, upcoming.slice(0, 8).map(eventRow))
         : h('div', { class: 'empty' }, h('p', { class: 'muted' }, 'No upcoming events yet.'), h('a', { class: 'btn primary', href: '#/new' }, 'Create an event'))));
+}
+
+function quickActions(data) {
+  const needs = data.events.find((e) => e.listings.some((l) => ['to_post', 'needs_update', 'failed'].includes(l.status)));
+  const next = data.events.find((e) => e.starts_at.slice(0, 10) >= new Date().toISOString().slice(0, 10) && e.status !== 'cancelled');
+  const a = (href, ic, label, primary) => h('a', { class: `quick${primary ? ' primary' : ''}`, href }, h('span', { class: 'qi' }, icon(ic)), h('span', {}, label));
+  return h('nav', { class: 'quicks', 'aria-label': 'Quick actions' },
+    a('#/new', 'plus', 'New event', true),
+    needs ? a(`#/events/${needs.id}`, 'bolt', 'Post or update') : null,
+    next ? a(`#/events/${next.id}`, 'events', 'Next event') : null,
+    a('#/events?view=calendar', 'calendar', 'Calendar'),
+    a('#/connections', 'link', 'Connect an app'));
+}
+
+// Sales by app for upcoming events, like balances per account.
+function byApp(upcoming) {
+  const totals = {};
+  for (const e of upcoming) for (const l of e.listings) {
+    if (!l.sales_updated) continue;
+    const t = (totals[l.platform] ||= { sold: 0, gross: 0 });
+    t.sold += l.tickets_sold || 0; t.gross += l.gross_pence || 0;
+  }
+  const rows = Object.entries(totals).sort((a, b) => b[1].sold - a[1].sold);
+  if (!rows.length) return null;
+  const all = rows.reduce((n, [, t]) => n + t.sold, 0) || 1;
+  return h('section', { class: 'card stack' },
+    h('div', { class: 'row between' }, h('h2', {}, 'Sales by app'), h('span', { class: 'muted small' }, 'Upcoming events')),
+    h('div', { class: 'apps-grid' }, rows.map(([p, t]) => h('div', { class: 'app-bal' },
+      h('span', { class: 'muted small', style: { fontWeight: 600 } }, platformName(p)),
+      h('span', { class: 'big' }, money(t.gross)),
+      h('span', { class: 'small' }, `${num(t.sold)} ${t.sold === 1 ? 'ticket' : 'tickets'} · ${Math.round((t.sold / all) * 100)}% of sales`),
+      h('div', { class: 'bar', role: 'presentation' }, h('i', { style: { width: `${Math.max(2, (t.sold / all) * 100)}%` } }))))));
 }
 
 function tile(label, big, src) {
@@ -238,8 +272,46 @@ async function eventsView() {
   const today = new Date().toISOString().slice(0, 10);
   const upcoming = data.events.filter((e) => e.starts_at.slice(0, 10) >= today);
   const past = data.events.filter((e) => e.starts_at.slice(0, 10) < today).reverse();
+  const params = new URLSearchParams(location.hash.split('?')[1] || '');
+  const view = params.get('view') === 'calendar' ? 'calendar' : 'list';
+  const tab = (v, label) => h('a', { class: `seg${view === v ? ' on' : ''}`, href: v === 'list' ? '#/events' : '#/events?view=calendar', 'aria-current': view === v ? 'page' : null }, label);
   return h('div', { class: 'stack-l' },
     h('div', { class: 'row between' }, h('h1', {}, 'Events'), h('a', { class: 'btn primary', href: '#/new' }, icon('plus'), 'New event')),
-    h('section', { class: 'card stack' }, h('h2', {}, 'Upcoming'), upcoming.length ? h('div', { class: 'list' }, upcoming.map(eventRow)) : h('p', { class: 'muted' }, 'Nothing coming up.')),
-    past.length ? h('section', { class: 'card stack' }, h('h2', {}, 'Past'), h('div', { class: 'list' }, past.map(eventRow))) : null);
+    h('div', { class: 'segs', role: 'tablist' }, tab('list', 'List'), tab('calendar', 'Calendar')),
+    view === 'calendar' ? calendar(data.events, params.get('m')) : [
+      h('section', { class: 'card stack' }, h('h2', {}, 'Upcoming'), upcoming.length ? h('div', { class: 'list' }, upcoming.map(eventRow)) : h('p', { class: 'muted' }, 'Nothing coming up.')),
+      past.length ? h('section', { class: 'card stack' }, h('h2', {}, 'Past'), h('div', { class: 'list' }, past.map(eventRow))) : null]);
+}
+
+function calendar(events, m) {
+  const now = new Date();
+  const [y, mo] = /^\d{4}-\d{2}$/.test(m || '') ? m.split('-').map(Number) : [now.getFullYear(), now.getMonth() + 1];
+  const first = new Date(Date.UTC(y, mo - 1, 1));
+  const days = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+  const lead = (first.getUTCDay() + 6) % 7; // Monday first
+  const key = (d) => `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  const shift = (n) => { const d = new Date(Date.UTC(y, mo - 1 + n, 1)); return `#/events?view=calendar&m=${d.toISOString().slice(0, 7)}`; };
+  const todayKey = new Date().toISOString().slice(0, 10);
+  const cells = [];
+  for (let i = 0; i < lead; i++) cells.push(h('div', { class: 'cal-cell empty', 'aria-hidden': 'true' }));
+  for (let d = 1; d <= days; d++) {
+    const list = events.filter((e) => e.starts_at.slice(0, 10) === key(d));
+    cells.push(h('div', { class: `cal-cell${key(d) === todayKey ? ' today' : ''}${list.length ? ' has' : ''}` },
+      h('span', { class: 'cal-n' }, d),
+      list.map((e) => h('a', { class: `cal-ev${e.status === 'cancelled' ? ' cancelled' : ''}`, href: `#/events/${e.id}` },
+        h('b', {}, e.title),
+        h('span', {}, e.status === 'cancelled' ? 'Cancelled' : e.has_sales_data ? `${num(e.sold)} / ${num(e.total_tickets)} sold` : fmtTime(e.starts_at))))));
+  }
+  return h('section', { class: 'card stack' },
+    h('div', { class: 'row between' },
+      h('a', { class: 'btn small', href: shift(-1), 'aria-label': 'Previous month' }, '‹'),
+      h('h2', {}, first.toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })),
+      h('a', { class: 'btn small', href: shift(1), 'aria-label': 'Next month' }, '›')),
+    h('div', { class: 'cal-head', 'aria-hidden': 'true' }, ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => h('span', {}, d))),
+    h('div', { class: 'cal' }, cells),
+    (() => {
+      const inMonth = events.filter((e) => e.starts_at.slice(0, 7) === key(1).slice(0, 7));
+      return inMonth.length ? h('div', { class: 'stack', style: { marginTop: '8px' } }, h('h3', {}, `${inMonth.length} ${inMonth.length === 1 ? 'event' : 'events'} this month`), h('div', { class: 'list' }, inMonth.map(eventRow)))
+        : h('p', { class: 'muted small' }, 'No events this month.');
+    })());
 }
