@@ -228,3 +228,48 @@ a svg, button svg, .btn svg { width: 18px; height: 18px; flex: none; vertical-al
 }
 
 .app-bal .big { font-size: 28px; font-weight: 750; letter-spacing: -0.02em; line-height: 1.1; }
+
+/* Door scanner: built for a dark venue, one hand, and a queue */
+.door { min-height: 100vh; max-width: 640px; margin: 0 auto; padding: 16px 16px 40px; display: grid; gap: 14px; align-content: start; background: #0b0b0d; color: #f4f4f6;
+  --surface: #16161a; --surface-2: #1f1f25; --text: #f4f4f6; --muted: #a0a0ab; --line: #2a2a31; }
+body:has(.door) { background: #0b0b0d; }
+.door-head { display: flex; justify-content: space-between; align-items: center; }
+.door-title { font-size: 24px; margin: 0; }
+.door-status { font-size: 13px; font-weight: 600; padding: 6px 12px; border-radius: 999px; background: var(--surface-2); }
+.door-status.ok::before, .door-status.warn::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 8px; vertical-align: 1px; }
+.door-status.ok::before { background: #34c759; }
+.door-status.warn::before { background: #ff9f0a; }
+.door-count { display: grid; gap: 8px; }
+.door-count b { font-size: 44px; letter-spacing: -0.03em; }
+.door-count span { color: var(--muted); font-size: 17px; }
+.door-bar { height: 8px; background: var(--surface-2); border-radius: 8px; overflow: hidden; }
+.door-bar i { display: block; height: 100%; background: var(--accent); transition: width .3s; }
+.door-banner { border-radius: 18px; padding: 16px 18px; display: grid; gap: 4px; font-size: 16px; }
+.door-banner b { font-size: 20px; }
+.door-banner.ok { background: #0f3d1f; color: #b9f6ca; border: 1px solid #1f7a3d; }
+.door-banner.warn { background: #3d2c0a; color: #ffe0a3; border: 1px solid #8a6418; }
+.door-banner.bad { background: #3d0f12; color: #ffc2c6; border: 1px solid #8a1f27; }
+.door-banner.info { background: var(--surface-2); color: var(--text); }
+.door-actions { display: flex; gap: 10px; }
+.door-scan { flex: 1; min-height: 64px; font-size: 18px; font-weight: 700; border-radius: 18px; display: inline-flex; align-items: center; justify-content: center; gap: 10px; background: var(--accent); color: #fff; border: 0; }
+.door-scan svg { width: 24px !important; height: 24px !important; }
+.door-scan:disabled { opacity: .45; }
+.door-undo { min-height: 64px; padding: 0 18px; border-radius: 18px; background: var(--surface-2); color: var(--text); border: 1px solid var(--line); font-weight: 600; }
+.door-cam { position: relative; border-radius: 18px; overflow: hidden; background: #000; aspect-ratio: 4 / 3; }
+.door-video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.door-frame { position: absolute; inset: 18%; border: 3px solid rgba(255,255,255,.85); border-radius: 18px; }
+.door-search { min-height: 56px; font-size: 18px; border-radius: 16px; background: var(--surface); color: var(--text); border: 1px solid var(--line); padding: 0 16px; }
+.door-results { display: grid; gap: 8px; }
+.door-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 64px; padding: 10px 14px; border-radius: 16px; background: var(--surface); color: var(--text); border: 1px solid var(--line); text-align: left; width: 100%; }
+.door-row-main { display: grid; gap: 2px; min-width: 0; }
+.door-row-main b { font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.door-row.done { opacity: .6; }
+.door-hint { text-align: center; padding: 18px 0; }
+@media (prefers-reduced-motion: reduce) { .door-bar i { transition: none; } }
+
+/* People */
+.avatar { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; background: var(--surface-2); font-weight: 700; flex: none; }
+.item.person { align-items: flex-start; }
+.door-note { margin: 0; padding: 12px 16px; border-radius: 14px; background: var(--surface-2); color: var(--muted); font-size: 14px; }
+.door-undo { flex: 1; }
+.door-scan + .door-undo { flex: none; }

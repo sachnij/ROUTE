@@ -1,6 +1,6 @@
 import { h, api, toast, modal, copy, money, num, fmtDate, fmtTime, statusPill, busy, bars, icon } from './ui.js';
 import { state, go, platformName } from './app.js';
-import { summariseCsv, AGE_BANDS, GENDER_BUCKETS } from './audience.js';
+import { summariseCsv, doorRowsFromCsv, AGE_BANDS, GENDER_BUCKETS } from './audience.js';
 import { contentPack } from './contentpack.js';
 
 const P = (id) => state.platforms.find((p) => p.id === id) || { id, name: id, publish: 'assisted', sales: ['csv'] };
@@ -89,7 +89,7 @@ export async function eventView(id) {
       h('div', { class: 'stack' }, h('h3', {}, 'Top areas'), bars(d.audience.area)))
       : h('p', { class: 'muted' }, 'Gender, age and area appear here from Eventbrite, from the FIXR webhook, or from a sales file. ROUTE only keeps the totals, never names or emails.'));
 
-  return h('div', { class: 'stack-l' }, header, channels, pageSection(d, reload), sales, audience, repsSection(d, reload), contentPack(d),
+  return h('div', { class: 'stack-l' }, header, channels, pageSection(d, reload), sales, audience, await doorSection(d, reload), repsSection(d, reload), contentPack(d),
     !cancelled ? h('section', { class: 'row' }, cancelButton(id, reload)) : null);
 }
 
@@ -241,4 +241,108 @@ function repsSection(d, reload) {
       : h('p', { class: 'muted small' }, 'No reps yet.'),
     !d.page.live && d.reps.length ? h('p', { class: 'notice warn small' }, 'Turn on the event page to give reps their links.') : null,
     h('div', { class: 'grid-2' }, name, code), err, h('div', {}, add));
+}
+
+async function doorSection(d, reload) {
+  const id = d.event.id;
+  const [sum, links] = await Promise.all([api(`/api/events/${id}/door/summary`), api(`/api/events/${id}/door-links`)]);
+  const appName = (p) => (p === 'guestlist' ? 'Guest list' : platformName(p));
+  const totals = sum.by_app.reduce((t, r) => [t[0] + (r.tickets || 0), t[1] + (r.arrived || 0)], [0, 0]);
+  const fixrLinked = d.listings.some((l) => l.platform === 'fixr' && l.external_id);
+
+  const importBtn = h('button', { class: 'small', type: 'button' }, icon('copy'), 'Add a guest list file');
+  importBtn.addEventListener('click', () => importDoorFile(d, reload));
+  const guestBtn = h('button', { class: 'small', type: 'button' }, icon('plus'), 'Add to guest list');
+  guestBtn.addEventListener('click', () => addGuest(d, reload));
+  const linkBtn = h('button', { class: 'small', type: 'button' }, icon('link'), 'Door staff link');
+  linkBtn.addEventListener('click', () => newDoorLink(d, reload));
+
+  return h('section', { class: 'card stack' },
+    h('div', { class: 'row between' }, h('h2', {}, 'Door list'), totals[0] ? h('span', { class: 'muted small' }, `${num(totals[1])} of ${num(totals[0])} in`) : null),
+    h('p', { class: 'muted small' }, 'Every ticket from every app and your guest list in one list, scanned on any phone. No separate scanner for each app.'),
+    sum.by_app.length ? h('div', { class: 'apps-grid' }, sum.by_app.map((r) => h('div', { class: 'app-bal' },
+      h('span', { class: 'muted small', style: { fontWeight: 600 } }, appName(r.platform)),
+      h('span', { class: 'big' }, `${num(r.arrived)} / ${num(r.tickets)}`),
+      h('span', { class: 'small' }, r.tickets ? `${Math.round(((r.arrived || 0) / r.tickets) * 100)}% came in` : 'No tickets yet'),
+      h('div', { class: 'bar', role: 'presentation' }, h('i', { style: { width: `${r.tickets ? Math.max(2, ((r.arrived || 0) / r.tickets) * 100) : 0}%` } })))))
+      : h('p', { class: 'muted small' }, 'No one on the door list yet.'),
+    h('p', { class: 'muted small' }, fixrLinked ? 'FIXR tickets are added automatically as they sell. For other apps, download the guest list from the app and add the file here.'
+      : 'For each app, download its guest list and add the file here. Once FIXR is connected, its tickets are added automatically.'),
+    h('div', { class: 'row', style: { flexWrap: 'wrap' } },
+      h('a', { class: 'btn primary', href: `#/events/${id}/door` }, icon('scan'), 'Open door scanner'), importBtn, guestBtn, linkBtn),
+    links.links.length ? h('div', { class: 'stack', style: { gap: '8px' } }, h('h3', {}, 'Door staff links'),
+      ...links.links.map((l) => {
+        const off = h('button', { class: 'small ghost danger', type: 'button' }, 'Switch off');
+        off.addEventListener('click', busy(off, async () => { await api(`/api/door-links/${l.id}`, { method: 'DELETE' }); reload(); }));
+        return h('div', { class: 'row between' }, h('span', {}, h('b', {}, l.label), h('span', { class: 'muted small' }, ' · can scan this event only, no money shown')), off);
+      })) : null);
+}
+
+function importDoorFile(d, reload) {
+  const apps = [...new Set(d.listings.filter((l) => P(l.platform).kind !== 'social').map((l) => l.platform))];
+  const which = h('select', { 'aria-label': 'Which app is this file from?' }, [...apps.map((a) => h('option', { value: a }, platformName(a))), h('option', { value: 'guestlist' }, 'Guest list (not an app)')]);
+  const file = h('input', { type: 'file', accept: '.csv,text/csv' });
+  const info = h('div', { class: 'stack small' });
+  const go = h('button', { class: 'primary', type: 'button', disabled: true }, 'Add to door list');
+  let parsed = null;
+  file.addEventListener('change', async () => {
+    parsed = null; go.disabled = true;
+    const f = file.files[0];
+    if (!f) return;
+    const r = doorRowsFromCsv(await f.text());
+    if (r.error) { info.replaceChildren(h('p', { class: 'notice bad' }, r.error)); return; }
+    parsed = r;
+    const label = { code: 'Ticket code', name: 'Name', first_name: 'First name', last_name: 'Last name', email: 'Email', phone: 'Phone', ticket_type: 'Ticket type', order_ref: 'Order', admits: 'Quantity', marketing: 'Marketing answer' };
+    info.replaceChildren(
+      h('p', { class: 'notice ok' }, `${num(r.rows.length)} ${r.rows.length === 1 ? 'ticket' : 'tickets'} found.`),
+      h('p', { class: 'muted' }, 'Columns used: ' + r.columns.map(([k, col]) => `${label[k]} ("${col}")`).join(', ')),
+      r.columns.some(([k]) => k === 'code') ? null : h('p', { class: 'notice warn' }, 'No ticket code column found, so the door will search by name only.'));
+    go.disabled = false;
+  });
+  const m = modal('Add a guest list file', h('div', { class: 'stack' },
+    h('p', { class: 'muted small' }, 'Download the guest list or attendee list from the app as a CSV file, then add it here. Adding the same file again updates it, and anyone already let in stays let in.'),
+    h('label', { class: 'stack', style: { gap: '6px' } }, h('span', {}, 'Which app is it from?'), which),
+    h('label', { class: 'stack', style: { gap: '6px' } }, h('span', {}, 'File'), file),
+    info, go));
+  go.addEventListener('click', busy(go, async () => {
+    const rows = parsed.rows;
+    for (let i = 0; i < rows.length; i += 200) {
+      go.textContent = `Adding ${Math.min(i + 200, rows.length)} of ${rows.length}…`;
+      await api(`/api/events/${d.event.id}/door/import`, { method: 'POST', body: { platform: which.value, rows: rows.slice(i, i + 200) } });
+    }
+    m.close(); toast(`${num(rows.length)} added to the door list`); reload();
+  }));
+}
+
+function addGuest(d, reload) {
+  const name = h('input', { placeholder: 'Full name', 'aria-label': 'Guest name', autocomplete: 'off' });
+  const email = h('input', { type: 'email', placeholder: 'Email (optional)', 'aria-label': 'Guest email' });
+  const admits = h('input', { type: 'number', min: 1, max: 50, value: 1, 'aria-label': 'Number of people' });
+  const type = h('select', { 'aria-label': 'Type' }, ['Guest list', 'Comp', 'Artist', 'Staff', 'Press'].map((t) => h('option', {}, t)));
+  const err = h('p', { class: 'field-error', role: 'alert' });
+  const save = h('button', { class: 'primary', type: 'button' }, 'Add');
+  const m = modal('Add to guest list', h('div', { class: 'stack' }, name, email,
+    h('div', { class: 'grid-2' }, h('label', { class: 'stack', style: { gap: '6px' } }, h('span', { class: 'small' }, 'People'), admits), h('label', { class: 'stack', style: { gap: '6px' } }, h('span', { class: 'small' }, 'Type'), type)),
+    err, save));
+  save.addEventListener('click', busy(save, async () => {
+    err.textContent = '';
+    try { await api(`/api/events/${d.event.id}/door/guests`, { method: 'POST', body: { name: name.value, email: email.value, admits: Number(admits.value), ticket_type: type.value } }); m.close(); toast('Added'); reload(); }
+    catch (e) { err.textContent = e.message; }
+  }));
+  name.focus();
+}
+
+function newDoorLink(d, reload) {
+  const label = h('input', { placeholder: 'For example Main door or Sam', 'aria-label': 'Who or which door', maxlength: 40 });
+  const out = h('div', { class: 'stack' });
+  const make = h('button', { class: 'primary', type: 'button' }, 'Make link');
+  modal('Door staff link', h('div', { class: 'stack' },
+    h('p', { class: 'muted small' }, 'Anyone with this link can scan tickets for this event only. They cannot see money, other events or anyone\'s email. Switch it off at any time.'),
+    label, make, out), { onClose: reload });
+  make.addEventListener('click', busy(make, async () => {
+    const r = await api(`/api/events/${d.event.id}/door-links`, { method: 'POST', body: { label: label.value } });
+    make.hidden = true; label.disabled = true;
+    out.replaceChildren(h('p', { class: 'notice ok small' }, 'Send this to them. It is only shown once.'), h('div', { class: 'mono' }, r.url),
+      h('button', { class: 'small', type: 'button', onclick: () => copy(r.url) }, icon('copy'), 'Copy link'));
+  }));
 }

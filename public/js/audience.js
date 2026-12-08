@@ -135,3 +135,52 @@ export function summariseCsv(text, eventDate) {
   const agg = aggregate(people, eventDate);
   return { columns: Object.keys(cols), rows: rows.length - 1, gross_pence: gross, ...agg };
 }
+
+// ---------------------------------------------------------------- door list files
+// Guest list exports differ by app, so columns are found by their headings. Order matters:
+// more specific headings are matched first.
+const DOOR_HINTS = [
+  ['first_name', ['first name', 'firstname', 'forename', 'given name']],
+  ['last_name', ['last name', 'lastname', 'surname', 'family name']],
+  ['email', ['email', 'email address', 'e-mail', 'e mail']],
+  ['phone', ['phone', 'mobile', 'mobile number', 'phone number', 'telephone', 'mobile phone']],
+  ['marketing', ['marketing', 'marketing opt in', 'marketing consent', 'opt in', 'opted in', 'consent', 'accepts marketing', 'newsletter', 'subscribe']],
+  ['order_ref', ['order', 'order id', 'order number', 'order reference', 'order ref', 'booking reference', 'booking ref']],
+  ['code', ['barcode', 'ticket barcode', 'ticket code', 'ticket reference', 'ticket ref', 'ticket id', 'ticket number', 'qr code', 'qr', 'scan code', 'reference', 'ref', 'code']],
+  ['admits', ['quantity', 'qty', 'number of tickets', 'admits', 'people']],
+  ['ticket_type', ['ticket type', 'ticket name', 'ticket class', 'tier', 'type', 'ticket']],
+  ['name', ['name', 'full name', 'attendee name', 'ticket holder', 'holder name', 'customer name', 'buyer name', 'guest name', 'attendee']],
+];
+
+export function detectDoorColumns(header) {
+  const norm = header.map((h) => String(h).trim().toLowerCase().replace(/[_]+/g, ' ').replace(/\s+/g, ' '));
+  const found = {};
+  const used = new Set();
+  for (const pass of ['exact', 'contains']) {
+    for (const [key, hints] of DOOR_HINTS) {
+      if (found[key] !== undefined) continue;
+      const idx = norm.findIndex((h, i) => !used.has(i) && (pass === 'exact' ? hints.includes(h) : hints.some((x) => x.length > 3 && h.includes(x))));
+      if (idx >= 0) { found[key] = idx; used.add(idx); }
+    }
+  }
+  return found;
+}
+
+// Turns a guest list export into door list rows. This stays in the browser until the organiser uploads it.
+export function doorRowsFromCsv(text) {
+  const rows = parseCsv(text);
+  if (rows.length < 2) return { error: 'This file has no rows to read.' };
+  const cols = detectDoorColumns(rows[0]);
+  if (cols.code === undefined && cols.name === undefined && cols.first_name === undefined) {
+    return { error: 'ROUTE could not find a name or ticket code column in this file.' };
+  }
+  const get = (r, k) => (cols[k] !== undefined ? String(r[cols[k]] ?? '').trim() : '');
+  const out = [];
+  for (const r of rows.slice(1)) {
+    const row = { code: get(r, 'code'), name: get(r, 'name'), first_name: get(r, 'first_name'), last_name: get(r, 'last_name'),
+      email: get(r, 'email'), phone: get(r, 'phone'), ticket_type: get(r, 'ticket_type'), order_ref: get(r, 'order_ref'),
+      admits: Number(get(r, 'admits')) || 1, marketing: get(r, 'marketing') };
+    if (row.code || row.name || row.first_name || row.last_name) out.push(row);
+  }
+  return { rows: out, columns: Object.keys(cols).map((k) => [k, rows[0][cols[k]]]) };
+}

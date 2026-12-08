@@ -2,6 +2,8 @@ import { h, icon, api, toast, money, num, fmtDate, fmtTime, statusPill, busy } f
 import { wizardView } from './wizard.js';
 import { eventView } from './event.js';
 import { connectionsView } from './connections.js';
+import { doorView } from './door.js';
+import { peopleView } from './people.js';
 
 export const state = { user: null, brands: [], brandId: localStorage.getItem('route.brand'), platforms: [] };
 export const brand = () => state.brands.find((b) => b.id === state.brandId) || state.brands[0];
@@ -31,6 +33,9 @@ const routes = [
   [/^#\/events\/([\w-]+)\/edit$/, (m) => wizardView(m[1]), { nav: 'events' }],
   [/^#\/events\/([\w-]+)$/, (m) => eventView(m[1]), { nav: 'events' }],
   [/^#\/connections$/, connectionsView, { nav: 'connections' }],
+  [/^#\/people$/, peopleView, { nav: 'people' }],
+  [/^#\/events\/([\w-]+)\/door$/, (m) => doorView({ eventId: m[1] }), { bare: true, auth: true }],
+  [/^#\/door\/([\w-]+)$/, (m) => doorView({ token: m[1] }), { bare: true }],
 ];
 
 export function go(hash) { if (location.hash === hash) render(); else location.hash = hash; }
@@ -38,7 +43,7 @@ export function go(hash) { if (location.hash === hash) render(); else location.h
 async function render() {
   const hash = location.hash || '#/';
   const [re, view, opts] = routes.find(([r]) => r.test(hash)) || routes[2];
-  if (!opts.bare && !state.user) {
+  if ((!opts.bare || opts.auth) && !state.user) {
     try { await loadMe(); } catch { return; }
     if (!state.brands.length) return go('#/welcome');
   }
@@ -56,8 +61,8 @@ render();
 // ---------------------------------------------------------------- shell
 
 function shell(active, content) {
-  const links = [['home', '#/', 'Home'], ['events', '#/events', 'Events'], ['new', '#/new', 'New event'], ['connections', '#/connections', 'Connections']];
-  const iconFor = { home: 'home', events: 'events', new: 'plus', connections: 'link' };
+  const links = [['home', '#/', 'Home'], ['events', '#/events', 'Events'], ['new', '#/new', 'New event'], ['people', '#/people', 'People'], ['connections', '#/connections', 'Connections']];
+  const iconFor = { home: 'home', events: 'events', new: 'plus', people: 'people', connections: 'link' };
   const nav = (cls) => h('nav', { class: cls, 'aria-label': 'Main' }, links.map(([k, href, label]) =>
     h('a', { href, 'aria-current': active === k ? 'page' : null }, icon(iconFor[k]), h('span', {}, label))));
   return h('div', { class: 'shell' },

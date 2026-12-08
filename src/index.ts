@@ -10,6 +10,7 @@ import { buildPack } from './pack.ts';
 import { renderEventPage } from './page.ts';
 import { encrypt, decrypt, sha256, randomToken, sixDigitCode, newId, safeEqual } from './security.ts';
 import { aggregate } from '../public/js/audience.js';
+import { normaliseRow, upsertAttendee, upsertPerson, openName, guestCode, marketingAnswer, type DoorRow } from './people.ts';
 
 export interface Env {
   DB: D1Database;
@@ -97,7 +98,7 @@ app.post('/api/auth/logout', async (c) => {
 // Everything below needs a signed in user, except webhooks and images.
 app.use('/api/*', async (c, next) => {
   const p = new URL(c.req.url).pathname;
-  if (p.startsWith('/api/auth/') || p.startsWith('/api/webhooks/') || p.startsWith('/api/images/') || p === '/api/platforms') return next();
+  if (p.startsWith('/api/auth/') || p.startsWith('/api/webhooks/') || p.startsWith('/api/images/') || p.startsWith('/api/door/') || p === '/api/platforms') return next();
   const t = getCookie(c, SESSION_COOKIE);
   if (!t) return bad(c, 'Please sign in.', 401);
   const s = await c.env.DB.prepare('SELECT user_id FROM sessions WHERE token_hash = ? AND expires_at > ?').bind(await sha256(t), now()).first<{ user_id: string }>();
@@ -154,15 +155,30 @@ async function setTotals(db: D1Database, listingId: string, sold: number, gross:
 }
 
 // Webhook sales that arrived before ROUTE knew which event they belonged to.
-async function applyPending(db: D1Database, listing: ListingRow, connectionId: string) {
+async function applyPending(db: D1Database, listing: ListingRow, connectionId: string, key: string) {
   if (!listing.external_id) return;
-  const pending = (await db.prepare('SELECT * FROM webhook_messages WHERE platform = ? AND connection_id = ? AND external_event_id = ? AND applied = 0 AND kind = ?')
-    .bind(listing.platform, connectionId, listing.external_id, 'ticket_sold').all<{ message_id: string; summary: string }>()).results;
+  const pending = (await db.prepare(`SELECT * FROM webhook_messages WHERE platform = ? AND connection_id = ? AND external_event_id = ? AND applied = 0
+      AND kind IN ('ticket_sold', 'ticket_scanned') ORDER BY received_at, rowid`)
+    .bind(listing.platform, connectionId, listing.external_id).all<{ message_id: string; kind: string; summary: string }>()).results;
+  if (!pending.length) return;
+  const ev = await db.prepare('SELECT brand_id FROM events WHERE id = ?').bind(listing.event_id).first<{ brand_id: string }>();
   for (const m of pending) {
     const s = JSON.parse(m.summary);
-    await setTotals(db, listing.id, s.tickets, s.gross_pence, 'webhook', 'add');
-    await writeAudience(db, listing.id, s, 'add');
-    if (s.promo_code) await creditRep(db, listing, s.promo_code, s.tickets, s.gross_pence);
+    if (m.kind === 'ticket_sold') {
+      await setTotals(db, listing.id, s.tickets, s.gross_pence, 'webhook', 'add');
+      await writeAudience(db, listing.id, s, 'add');
+      if (s.promo_code) await creditRep(db, listing, s.promo_code, s.tickets, s.gross_pence);
+      if (s.holders_enc && ev) {
+        const d = JSON.parse(await decrypt(s.holders_enc, key));
+        const [first, ...others] = d.holders as any[];
+        await upsertAttendee(db, key, ev.brand_id, listing.event_id, listing.platform,
+          normaliseRow({ ...(first || {}), code: d.code, order_ref: d.order_ref, ticket_type: d.ticket_type, admits: d.quantity })!, 'webhook');
+        for (const o of others) { const r = normaliseRow(o); if (r) await upsertPerson(db, key, ev.brand_id, r, `${listing.platform} webhook`); }
+      }
+    } else if (m.kind === 'ticket_scanned' && s.code && s.admitted) {
+      await db.prepare(`UPDATE attendees SET checked_in = MAX(checked_in, ?), checked_in_at = COALESCE(checked_in_at, ?), checked_in_by = COALESCE(checked_in_by, ?), updated_ms = ?
+        WHERE event_id = ? AND platform = ? AND code = ?`).bind(Math.max(1, s.people_in || 1), clockTime(s.time_in), `${byId(listing.platform)?.name || listing.platform} scanner`, Date.now(), listing.event_id, listing.platform, s.code).run();
+    }
     await db.prepare('UPDATE webhook_messages SET applied = 1 WHERE platform = ? AND message_id = ?').bind(listing.platform, m.message_id).run();
   }
 }
@@ -451,7 +467,7 @@ app.post('/api/events/:id/publish', async (c) => {
       await c.env.DB.prepare("UPDATE listings SET status = ?, external_id = ?, external_url = ?, error = NULL, meta = ?, updated_at = datetime('now') WHERE id = ?")
         .bind(r.status, r.external_id, r.external_url || null, JSON.stringify(r.meta || {}), l.id).run();
       const conn = await connectionFor(c.env.DB, event.brand_id, l.platform);
-      if (conn) await applyPending(c.env.DB, { ...l, external_id: r.external_id }, conn.id);
+      if (conn) await applyPending(c.env.DB, { ...l, external_id: r.external_id }, conn.id, c.env.ENCRYPTION_KEY);
       results.push({ platform: l.platform, status: r.status, url: r.external_url });
     } catch (err) {
       const msg = (err as Error).message;
@@ -497,7 +513,7 @@ app.patch('/api/listings/:id', async (c) => {
   if (b.external_id) {
     const ev = (await c.env.DB.prepare('SELECT brand_id FROM events WHERE id = ?').bind(l.event_id).first<{ brand_id: string }>())!;
     const conn = await connectionFor(c.env.DB, ev.brand_id, l.platform);
-    if (conn) await applyPending(c.env.DB, { ...l, external_id: b.external_id }, conn.id);
+    if (conn) await applyPending(c.env.DB, { ...l, external_id: b.external_id }, conn.id, c.env.ENCRYPTION_KEY);
   }
   return c.json({ ok: true });
 });
@@ -659,7 +675,17 @@ app.post('/api/webhooks/fixr/:connectionId', async (c) => {
 
   const eventId = msg.payload?.event_id ? String(msg.payload.event_id) : null;
   let summary: any = { kind: msg.event };
-  if (msg.event === 'ticket_sold') summary = summariseFixrSale(msg.payload);
+  if (msg.event === 'ticket_sold') {
+    summary = summariseFixrSale(msg.payload);
+    // Buyer details for the door list are stored encrypted, never in plain text.
+    const p = msg.payload || {};
+    const holders = (Array.isArray(p.ticket_holders) ? p.ticket_holders : []).map((h: any) => ({
+      first_name: h.first_name, last_name: h.last_name, email: h.email, phone: h.mobile_number, marketing: marketingAnswer(h.contact_preferences_user_response) }));
+    if (p.ticket_reference) summary.holders_enc = await encrypt(JSON.stringify({ code: String(p.ticket_reference), order_ref: p.order_reference, ticket_type: p.ticket_type, quantity: p.quantity, holders }), c.env.ENCRYPTION_KEY);
+  } else if (msg.event === 'ticket_scanned') {
+    const p = msg.payload || {};
+    summary = { code: p.ticket_reference ? String(p.ticket_reference) : null, admitted: p.entry_status === 'Confirmed', people_in: Number(p.people_in) || 1, time_in: p.time_in ? String(p.time_in).replace('UTC', '').replace('T', ' ').slice(0, 19) : null };
+  }
   else if (msg.event === 'event_ended') summary = { tickets: Number(msg.payload?.tickets_sold) || 0, gross_pence: (msg.payload?.total_revenue || []).filter((r: any) => r.currency === 'GBP').reduce((s: number, r: any) => s + pence(r.amount), 0) };
 
   const inserted = await c.env.DB.prepare('INSERT INTO webhook_messages (platform, message_id, connection_id, external_event_id, kind, summary) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING')
@@ -669,7 +695,7 @@ app.post('/api/webhooks/fixr/:connectionId', async (c) => {
   if (eventId) {
     const listing = await c.env.DB.prepare(`SELECT l.* FROM listings l JOIN events e ON e.id = l.event_id WHERE l.platform = 'fixr' AND l.external_id = ? AND e.brand_id = ?`)
       .bind(eventId, conn.brand_id).first<ListingRow>();
-    if (listing && msg.event === 'ticket_sold') await applyPending(c.env.DB, listing, conn.id);
+    if (listing && (msg.event === 'ticket_sold' || msg.event === 'ticket_scanned')) await applyPending(c.env.DB, listing, conn.id, c.env.ENCRYPTION_KEY);
     if (listing && msg.event === 'event_ended') {
       await setTotals(c.env.DB, listing.id, summary.tickets, summary.gross_pence, 'webhook', 'replace');
       await c.env.DB.prepare('UPDATE webhook_messages SET applied = 1 WHERE platform = ? AND message_id = ?').bind('fixr', String(msg.message_id)).run();
@@ -678,4 +704,175 @@ app.post('/api/webhooks/fixr/:connectionId', async (c) => {
   return c.json({ ok: true });
 });
 
-export default app;
+// ---------------------------------------------------------------- door list
+
+// A readable time for check ins, 'YYYY-MM-DD HH:MM:SS' in UTC.
+function clockTime(v?: unknown) {
+  const s = String(v || '');
+  return /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(s) ? s.replace('T', ' ').slice(0, 19) : new Date().toISOString().replace('T', ' ').slice(0, 19);
+}
+
+// Who is working the door: the signed in owner, or door staff with a link for one event.
+async function doorAccess(c: C): Promise<{ eventId: string; by: string } | null> {
+  const token = c.req.param('token');
+  if (token) {
+    const link = await c.env.DB.prepare('SELECT event_id, label FROM door_links WHERE token_hash = ? AND revoked = 0').bind(await sha256(token)).first<{ event_id: string; label: string }>();
+    return link ? { eventId: link.event_id, by: link.label } : null;
+  }
+  const e = await ownEvent(c, c.req.param('id')!);
+  return e ? { eventId: e.id, by: 'Organiser' } : null;
+}
+
+async function doorRows(c: C, eventId: string, since = 0) {
+  const rows = (await c.env.DB.prepare(`SELECT id, platform, code, ticket_type, admits, checked_in, checked_in_at, checked_in_by, name_enc, note, updated_ms
+    FROM attendees WHERE event_id = ? AND updated_ms > ? ORDER BY updated_ms`).bind(eventId, since).all<any>()).results;
+  const key = c.env.ENCRYPTION_KEY;
+  return Promise.all(rows.map(async (r) => ({ ...r, name_enc: undefined, name: await openName(r.name_enc, key) })));
+}
+
+const doorGet = async (c: C) => {
+  const a = await doorAccess(c);
+  if (!a) return bad(c, 'This door link is not valid any more.', 404);
+  const since = Number(c.req.query('since')) || 0;
+  const ev = await c.env.DB.prepare('SELECT e.title, e.starts_at, e.venue_name, b.accent FROM events e JOIN brands b ON b.id = e.brand_id WHERE e.id = ?').bind(a.eventId).first<any>();
+  return c.json({ event: ev, rows: await doorRows(c, a.eventId, since), server_ms: Date.now() });
+};
+
+const doorCheckin = async (c: C) => {
+  const a = await doorAccess(c);
+  if (!a) return bad(c, 'This door link is not valid any more.', 404);
+  const b = await c.req.json<any>().catch(() => ({}));
+  const undo = !!b.undo;
+  const row = await c.env.DB.prepare('SELECT id, admits, checked_in, checked_in_at, checked_in_by FROM attendees WHERE id = ? AND event_id = ?').bind(String(b.id || ''), a.eventId).first<any>();
+  if (!row) return bad(c, 'Not on the door list.', 404);
+  const by = String(b.device || a.by).slice(0, 40);
+  if (undo) {
+    if (row.checked_in < 1) return c.json({ result: 'not_in', row });
+    await c.env.DB.prepare('UPDATE attendees SET checked_in = checked_in - 1, checked_in_at = CASE WHEN checked_in = 1 THEN NULL ELSE checked_in_at END, updated_ms = ? WHERE id = ?').bind(Date.now(), row.id).run();
+    return c.json({ result: 'undone' });
+  }
+  // The update only succeeds while there is room left on the ticket, so two doors cannot both let the same person in.
+  const res = await c.env.DB.prepare(`UPDATE attendees SET checked_in = checked_in + 1, checked_in_at = COALESCE(checked_in_at, ?), checked_in_by = ?, updated_ms = ?
+    WHERE id = ? AND checked_in < admits`).bind(clockTime(b.at), by, Date.now(), row.id).run();
+  if (!res.meta.changes) return c.json({ result: 'already', checked_in_at: row.checked_in_at, checked_in_by: row.checked_in_by });
+  return c.json({ result: 'ok', left: row.admits - row.checked_in - 1 });
+};
+
+app.get('/api/events/:id/door', doorGet);
+app.post('/api/events/:id/door/checkin', doorCheckin);
+app.get('/api/door/:token', doorGet);
+app.post('/api/door/:token/checkin', doorCheckin);
+
+// Guest list files from any app, read in the browser and sent in batches.
+app.post('/api/events/:id/door/import', async (c) => {
+  const e = await ownEvent(c, c.req.param('id'));
+  if (!e) return bad(c, 'Event not found.', 404);
+  const b = await c.req.json<any>().catch(() => ({}));
+  const platform = String(b.platform || '');
+  if (platform !== 'guestlist' && !byId(platform)) return bad(c, 'Pick which app this file came from.');
+  const rows = (Array.isArray(b.rows) ? b.rows : []).slice(0, 300).map(normaliseRow).filter(Boolean) as DoorRow[];
+  if (!rows.length) return bad(c, 'No names or ticket codes found in this file.');
+  for (const r of rows) await upsertAttendee(c.env.DB, c.env.ENCRYPTION_KEY, e.brand_id, e.id, platform, r, 'file');
+  return c.json({ ok: true, added: rows.length });
+});
+
+app.post('/api/events/:id/door/guests', async (c) => {
+  const e = await ownEvent(c, c.req.param('id'));
+  if (!e) return bad(c, 'Event not found.', 404);
+  const b = await c.req.json<any>().catch(() => ({}));
+  const r = normaliseRow({ ...b, code: guestCode() });
+  if (!r?.name) return bad(c, 'Add the guest\'s name.');
+  await upsertAttendee(c.env.DB, c.env.ENCRYPTION_KEY, e.brand_id, e.id, 'guestlist', { ...r, ticket_type: r.ticket_type || 'Guest list' }, 'manual');
+  return c.json({ ok: true });
+});
+
+app.delete('/api/events/:id/door/:attId', async (c) => {
+  const e = await ownEvent(c, c.req.param('id'));
+  if (!e) return bad(c, 'Event not found.', 404);
+  await c.env.DB.prepare("DELETE FROM attendees WHERE id = ? AND event_id = ? AND platform = 'guestlist'").bind(c.req.param('attId'), e.id).run();
+  return c.json({ ok: true });
+});
+
+// Door staff links: one per person or door, for one event, no access to money or other events.
+app.get('/api/events/:id/door-links', async (c) => {
+  const e = await ownEvent(c, c.req.param('id'));
+  if (!e) return bad(c, 'Event not found.', 404);
+  return c.json({ links: (await c.env.DB.prepare('SELECT id, label, created_at FROM door_links WHERE event_id = ? AND revoked = 0 ORDER BY created_at').bind(e.id).all()).results });
+});
+app.post('/api/events/:id/door-links', async (c) => {
+  const e = await ownEvent(c, c.req.param('id'));
+  if (!e) return bad(c, 'Event not found.', 404);
+  const b = await c.req.json<any>().catch(() => ({}));
+  const label = String(b.label || '').trim().slice(0, 40) || 'Door';
+  const token = randomToken(24);
+  await c.env.DB.prepare('INSERT INTO door_links (id, event_id, label, token_hash) VALUES (?, ?, ?, ?)').bind(newId('dl'), e.id, label, await sha256(token)).run();
+  return c.json({ url: `${new URL(c.req.url).origin}/#/door/${token}`, label });
+});
+app.delete('/api/door-links/:lid', async (c) => {
+  const l = await c.env.DB.prepare('SELECT d.id, d.event_id FROM door_links d WHERE d.id = ?').bind(c.req.param('lid')).first<{ id: string; event_id: string }>();
+  if (!l || !(await ownEvent(c, l.event_id))) return bad(c, 'Link not found.', 404);
+  await c.env.DB.prepare('UPDATE door_links SET revoked = 1 WHERE id = ?').bind(l.id).run();
+  return c.json({ ok: true });
+});
+
+// Turnout by app for the event screen. Counts only.
+app.get('/api/events/:id/door/summary', async (c) => {
+  const e = await ownEvent(c, c.req.param('id'));
+  if (!e) return bad(c, 'Event not found.', 404);
+  const rows = (await c.env.DB.prepare('SELECT platform, SUM(admits) AS tickets, SUM(MIN(checked_in, admits)) AS arrived, COUNT(*) AS entries FROM attendees WHERE event_id = ? GROUP BY platform').bind(e.id).all<any>()).results;
+  return c.json({ by_app: rows });
+});
+
+// ---------------------------------------------------------------- people
+
+app.get('/api/brands/:bid/people', async (c) => {
+  const b = await ownBrand(c, c.req.param('bid'));
+  if (!b) return bad(c, 'Brand not found.', 404);
+  const rows = (await c.env.DB.prepare(`SELECT p.id, p.name_enc, p.email_enc, p.phone_enc, p.marketing_ok, p.first_seen, p.last_seen,
+      COUNT(DISTINCT a.event_id) AS events, SUM(CASE WHEN a.checked_in > 0 THEN 1 ELSE 0 END) AS attended, GROUP_CONCAT(DISTINCT a.platform) AS apps
+    FROM people p LEFT JOIN attendees a ON a.person_id = p.id WHERE p.brand_id = ? GROUP BY p.id ORDER BY p.last_seen DESC LIMIT 2000`).bind(b.id).all<any>()).results;
+  const key = c.env.ENCRYPTION_KEY;
+  const people = await Promise.all(rows.map(async (r) => ({
+    id: r.id, name: await openName(r.name_enc, key), email: await openName(r.email_enc, key), phone: await openName(r.phone_enc, key),
+    marketing: r.marketing_ok === null ? null : !!r.marketing_ok, events: r.events, attended: r.attended || 0,
+    apps: r.apps ? String(r.apps).split(',') : [], first_seen: r.first_seen, last_seen: r.last_seen })));
+  const retention = await c.env.DB.prepare('SELECT retention_years FROM brands WHERE id = ?').bind(b.id).first<{ retention_years: number }>();
+  return c.json({ people, retention_years: retention?.retention_years ?? 3 });
+});
+
+app.patch('/api/brands/:bid/retention', async (c) => {
+  const b = await ownBrand(c, c.req.param('bid'));
+  if (!b) return bad(c, 'Brand not found.', 404);
+  const years = Math.floor(Number((await c.req.json<any>().catch(() => ({}))).years));
+  if (!(years >= 1 && years <= 6)) return bad(c, 'Choose between 1 and 6 years.');
+  await c.env.DB.prepare('UPDATE brands SET retention_years = ? WHERE id = ?').bind(years, b.id).run();
+  return c.json({ ok: true });
+});
+
+// Removes a person completely, for example when they ask to be forgotten.
+app.delete('/api/people/:pid', async (c) => {
+  const p = await c.env.DB.prepare('SELECT p.id FROM people p JOIN brands b ON b.id = p.brand_id WHERE p.id = ? AND b.user_id = ?').bind(c.req.param('pid'), c.get('userId')).first<{ id: string }>();
+  if (!p) return bad(c, 'Person not found.', 404);
+  await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE attendees SET name_enc = NULL, person_id = NULL WHERE person_id = ?').bind(p.id),
+    c.env.DB.prepare('DELETE FROM people WHERE id = ?').bind(p.id),
+  ]);
+  return c.json({ ok: true });
+});
+
+// Daily clear out: people not seen within the brand's chosen number of years are removed.
+export async function clearOld(db: D1Database) {
+  await db.batch([
+    db.prepare(`UPDATE attendees SET name_enc = NULL, person_id = NULL WHERE person_id IN (SELECT p.id FROM people p JOIN brands b ON b.id = p.brand_id
+      WHERE p.last_seen < datetime('now', '-' || b.retention_years || ' years'))`),
+    db.prepare(`DELETE FROM people WHERE id IN (SELECT p.id FROM people p JOIN brands b ON b.id = p.brand_id
+      WHERE p.last_seen < datetime('now', '-' || b.retention_years || ' years'))`),
+    db.prepare(`UPDATE attendees SET name_enc = NULL WHERE name_enc IS NOT NULL AND event_id IN (SELECT e.id FROM events e JOIN brands b ON b.id = e.brand_id
+      WHERE e.ends_at < strftime('%Y-%m-%dT%H:%M', 'now', '-' || b.retention_years || ' years'))`),
+  ]);
+}
+
+export default {
+  fetch: app.fetch,
+  scheduled: (_e: ScheduledController, env: Env, ctx: ExecutionContext) => { ctx.waitUntil(clearOld(env.DB)); },
+} satisfies ExportedHandler<Env>;

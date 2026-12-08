@@ -18,11 +18,13 @@ Create an event once, put it live on every ticketing app, and see sales and audi
 - **Content pack:** images sized for Instagram post, portrait, story and TikTok, Facebook and X, plus three captions.
 - **Public event page:** one link per event for bios, posts and messages. It lists every app selling the event and includes Google's event data. Off until the organiser turns it on. Views and clicks to each app are counted with no cookies.
 - **Reps:** each rep gets a code and their own link. ROUTE shows their views, clicks and, when FIXR has the same promo code set up, the tickets sold with it.
+- **One door list:** every ticket from every app plus your guest list, scanned on any phone. Works offline and syncs between doors. Door staff get a link for one event with no login. Shows how many people came in from each app.
+- **People:** everyone who bought from your brand on any app, with their marketing answer and how many events they came to. Encrypted, kept per brand, removed automatically after a set time.
 - **Link an existing event:** a FIXR sale that arrives before the event is linked is stored and added once it is.
 
 ## What ROUTE deliberately does not do
 
-- It never stores buyer names, emails or phone numbers. Audience data is kept as counts only.
+- It never shares one brand's buyers with another brand. Buyer details are encrypted and removed after the brand's chosen time.
 - It does not resell tickets.
 - It does not post to apps whose terms ban automation. Those get the copy and paste pack, and the organiser presses publish.
 

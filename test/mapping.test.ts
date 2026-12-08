@@ -6,7 +6,8 @@ import { ttSeriesForm, ttOccurrenceForm } from '../src/platforms/tickettailor.ts
 import { allocate, localToUtc } from '../src/platforms/types.ts';
 import { buildPack } from '../src/pack.ts';
 import { renderEventPage } from '../src/page.ts';
-import { summariseCsv, ageFrom, genderBucket, postcodeDistrict } from '../public/js/audience.js';
+import { summariseCsv, ageFrom, genderBucket, postcodeDistrict, doorRowsFromCsv } from '../public/js/audience.js';
+import { marketingAnswer, normaliseRow } from '../src/people.ts';
 
 const event: any = {
   id: 'evt_1', title: 'Saturday Sessions', description: 'Line one\n\nLine two', starts_at: '2026-07-18T22:00', ends_at: '2026-07-19T04:00',
@@ -111,4 +112,35 @@ test('every browser script parses', async () => {
     const src = readFileSync(new URL(`../public/js/${f}`, import.meta.url), 'utf8');
     assert.doesNotThrow(() => new vm.SourceTextModule(src), `${f} has a syntax error`);
   }
+});
+
+test('guest list files from different apps find the right columns', () => {
+  const fatsomaLike = 'Order Reference,First Name,Last Name,Email,Ticket Type,Barcode,Marketing Opt In\nA1,Amy,Lee,AMY@x.com,Early Bird,BC12345678,Yes\nA2,Ben,Ray,ben@x.com,General,BC87654321,No\n';
+  const r = doorRowsFromCsv(fatsomaLike);
+  assert.equal(r.rows.length, 2);
+  assert.equal(r.rows[0].code, 'BC12345678');
+  assert.equal(r.rows[0].order_ref, 'A1');
+  assert.equal(r.rows[0].first_name, 'Amy');
+  assert.equal(r.rows[0].ticket_type, 'Early Bird');
+  assert.equal(r.rows[1].marketing, 'No');
+  const plain = 'Name,Quantity\nSam Guest,3\n';
+  const p = doorRowsFromCsv(plain);
+  assert.equal(p.rows[0].name, 'Sam Guest');
+  assert.equal(p.rows[0].admits, 3);
+  assert.ok(doorRowsFromCsv('Colour,Size\nred,9\n').error);
+});
+
+test('marketing answers and row tidying', () => {
+  assert.equal(marketingAnswer('Yes'), true);
+  assert.equal(marketingAnswer('opted_out'), false);
+  assert.equal(marketingAnswer(''), null);
+  assert.equal(marketingAnswer('maybe'), null);
+  assert.equal(marketingAnswer({ email: true, sms: false }), true);
+  const n = normaliseRow({ first_name: 'Amy', last_name: 'Lee', email: ' AMY@X.COM ', phone: '07700 900123', admits: 999, code: 'X1' })!;
+  assert.equal(n.name, 'Amy Lee');
+  assert.equal(n.email, 'amy@x.com');
+  assert.equal(n.phone, '07700900123');
+  assert.equal(n.admits, 50);
+  assert.equal(normaliseRow({ email: 'not an email', name: 'Jo' })!.email, '');
+  assert.equal(normaliseRow({}), null);
 });

@@ -4,7 +4,13 @@ const enc = new TextEncoder();
 const b64 = (buf: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(buf)));
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
-async function aesKey(secret: string) {
+const keyCache = new Map<string, Promise<CryptoKey>>();
+function aesKey(secret: string) {
+  let k = keyCache.get(secret);
+  if (!k) { k = importAes(secret); keyCache.set(secret, k); }
+  return k;
+}
+async function importAes(secret: string) {
   const raw = unb64(secret);
   if (raw.length !== 32) throw new Error('ENCRYPTION_KEY must be 32 bytes, base64 encoded.');
   return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
