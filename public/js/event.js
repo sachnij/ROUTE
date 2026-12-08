@@ -89,7 +89,7 @@ export async function eventView(id) {
       h('div', { class: 'stack' }, h('h3', {}, 'Top areas'), bars(d.audience.area)))
       : h('p', { class: 'muted' }, 'Gender, age and area appear here from Eventbrite, from the FIXR webhook, or from a sales file. ROUTE only keeps the totals, never names or emails.'));
 
-  return h('div', { class: 'stack-l' }, header, channels, sales, audience, contentPack(d),
+  return h('div', { class: 'stack-l' }, header, channels, pageSection(d, reload), sales, audience, repsSection(d, reload), contentPack(d),
     !cancelled ? h('section', { class: 'row' }, cancelButton(id, reload)) : null);
 }
 
@@ -197,4 +197,48 @@ function uploadSales(l, p, event, reload) {
     await api(`/api/listings/${l.id}/import`, { method: 'POST', body: { tickets: summary.tickets, gross_pence: summary.gross_pence, gender: summary.gender, age: summary.age, area: summary.area } });
     m.close(); toast('Sales saved'); reload();
   }));
+}
+
+function pageSection(d, reload) {
+  const { page } = d;
+  const url = page.slug ? `${location.origin}/e/${page.slug}` : '';
+  const liveLinks = d.listings.filter((l) => l.external_url && ['live', 'posted', 'needs_update'].includes(l.status) && P(l.platform).kind === 'ticketing');
+  const toggle = h('button', { class: page.live ? 'small' : 'small primary' }, page.live ? 'Turn page off' : 'Turn on event page');
+  toggle.addEventListener('click', busy(toggle, async () => { await api(`/api/events/${d.event.id}/page`, { method: 'POST', body: { live: !page.live } }); reload(); }));
+  return h('section', { class: 'card stack' },
+    h('div', { class: 'row between' }, h('h2', {}, 'Event page'), h('span', { class: `pill ${page.live ? 'ok' : ''}` }, page.live ? 'Live' : 'Off')),
+    h('p', { class: 'muted small' }, 'One link for your bio, posts and messages. It lists every app selling this event, so buyers pick the one they already use. It also helps the event show in Google search.'),
+    page.live ? h('div', { class: 'stack' },
+      h('div', { class: 'mono' }, url),
+      h('div', { class: 'row' }, h('button', { class: 'small', onclick: () => copy(url) }, icon('copy'), 'Copy link'), h('a', { class: 'btn small', href: url, target: '_blank', rel: 'noopener' }, icon('out'), 'Open page'), toggle),
+      !liveLinks.length ? h('p', { class: 'notice warn small' }, 'No ticket links yet. Publish to an app, or paste the link when you mark an app as posted.') : null,
+      h('div', { class: 'grid-3' },
+        h('div', { class: 'tile' }, h('span', { class: 'muted small' }, 'Page views'), h('span', { class: 'big' }, num(page.views)), h('span', { class: 'src' }, 'Counted by ROUTE, no cookies')),
+        ...liveLinks.map((l) => h('div', { class: 'tile' }, h('span', { class: 'muted small' }, `Clicks to ${platformName(l.platform)}`), h('span', { class: 'big' }, num(page.clicks[l.platform] || 0)), h('span', { class: 'src' }, 'From the event page')))))
+      : h('div', { class: 'row' }, toggle));
+}
+
+function repsSection(d, reload) {
+  const name = h('input', { placeholder: 'Rep name', 'aria-label': 'Rep name' });
+  const code = h('input', { placeholder: 'Code, for example JAMES', 'aria-label': 'Rep code', style: { textTransform: 'uppercase' } });
+  const err = h('p', { class: 'field-error', role: 'alert' });
+  const add = h('button', { class: 'small primary' }, 'Add rep');
+  add.addEventListener('click', busy(add, async () => {
+    err.textContent = '';
+    try { await api(`/api/brands/${d.event.brand_id}/reps`, { method: 'POST', body: { name: name.value, code: code.value } }); reload(); }
+    catch (e) { err.textContent = e.message; }
+  }));
+  const base = d.page.slug ? `${location.origin}/e/${d.page.slug}` : '';
+  return h('section', { class: 'card stack' },
+    h('h2', {}, 'Reps'),
+    h('p', { class: 'muted small' }, 'Each rep gets their own link and code. ROUTE counts views and ticket clicks from their link on every app. Ask FIXR to set up the same code as a promo code and ROUTE also counts the tickets sold with it.'),
+    d.reps.length ? h('div', { class: 'list' }, d.reps.map((r) => h('div', { class: 'stack', style: { gap: '8px' } },
+      h('div', { class: 'row between' },
+        h('span', {}, h('b', {}, r.name), h('span', { class: 'muted small' }, ` · code ${r.code}`)),
+        h('span', { class: 'small' }, `${num(r.views)} views · ${num(r.clicks)} ${r.clicks === 1 ? "click" : "clicks"} · ${num(r.tickets)} ${r.tickets === 1 ? "ticket" : "tickets"}${r.gross_pence ? ` · ${money(r.gross_pence)}` : ''}`)),
+      d.page.live ? h('div', { class: 'row' }, h('span', { class: 'mono', style: { flex: 1 } }, `${base}?r=${r.code}`), h('button', { class: 'small', onclick: () => copy(`${base}?r=${r.code}`) }, icon('copy'), 'Copy link')) : null,
+      h('div', { class: 'row' }, h('button', { class: 'small ghost danger', onclick: async () => { await api(`/api/reps/${r.id}`, { method: 'DELETE' }).catch((e) => toast(e.message)); reload(); } }, 'Remove rep')))))
+      : h('p', { class: 'muted small' }, 'No reps yet.'),
+    !d.page.live && d.reps.length ? h('p', { class: 'notice warn small' }, 'Turn on the event page to give reps their links.') : null,
+    h('div', { class: 'grid-2' }, name, code), err, h('div', {}, add));
 }

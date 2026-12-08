@@ -5,6 +5,7 @@ import { eventbriteEventBody, eventbriteTicketBodies } from '../src/platforms/ev
 import { ttSeriesForm, ttOccurrenceForm } from '../src/platforms/tickettailor.ts';
 import { allocate, localToUtc } from '../src/platforms/types.ts';
 import { buildPack } from '../src/pack.ts';
+import { renderEventPage } from '../src/page.ts';
 import { summariseCsv, ageFrom, genderBucket, postcodeDistrict } from '../public/js/audience.js';
 
 const event: any = {
@@ -84,4 +85,20 @@ test('CSV export becomes anonymous totals', () => {
   assert.deepEqual(s.gender, { Women: 2, Men: 1 });
   assert.deepEqual(s.area, { E1: 2, SE10: 1 });
   assert.equal(JSON.stringify(s).includes('@'), false);
+});
+
+test('public event page escapes text and carries Google event data', () => {
+  const html = renderEventPage({
+    event: { ...event, slug: 'saturday-sessions-ab12', title: 'Night <script>alert(1)</script>' },
+    tickets, brand: { name: 'Lace & Co', accent: '#ff3366' }, origin: 'https://example.test', rep: 'JAMES',
+    links: [{ platform: 'fixr', name: 'FIXR', url: 'https://fixr.co/event/1' }],
+  });
+  assert.ok(!html.includes('<script>alert(1)'), 'title must be escaped');
+  assert.ok(html.includes('Lace &amp; Co'));
+  assert.ok(html.includes('/go/saturday-sessions-ab12/fixr?r=JAMES'));
+  const ld = JSON.parse(html.match(/<script type="application\/ld\+json">(.*?)<\/script>/s)![1]);
+  assert.equal(ld['@type'], 'Event');
+  assert.equal(ld.startDate, '2026-07-18T21:00:00Z');
+  assert.equal(ld.offers[0].price, '8.00');
+  assert.equal(ld.offers[0].url, 'https://fixr.co/event/1');
 });

@@ -16,6 +16,8 @@ Create an event once, put it live on every ticketing app, and see sales and audi
 - **Edit once, update everywhere:** saving an edit updates FIXR and Eventbrite automatically and marks every other app "Needs updating".
 - **Dashboard:** greeting, four stat tiles with sources, a week strip, and upcoming events with a status per app.
 - **Content pack:** images sized for Instagram post, portrait, story and TikTok, Facebook and X, plus three captions.
+- **Public event page:** one link per event for bios, posts and messages. It lists every app selling the event and includes Google's event data. Off until the organiser turns it on. Views and clicks to each app are counted with no cookies.
+- **Reps:** each rep gets a code and their own link. ROUTE shows their views, clicks and, when FIXR has the same promo code set up, the tickets sold with it.
 - **Link an existing event:** a FIXR sale that arrives before the event is linked is stored and added once it is.
 
 ## What ROUTE deliberately does not do

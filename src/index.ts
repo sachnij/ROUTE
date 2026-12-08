@@ -7,6 +7,7 @@ import { tickettailor } from './platforms/tickettailor.ts';
 import type { Adapter, EventRow, ListingRow, TicketRow } from './platforms/types.ts';
 import { PlatformError, pence } from './platforms/types.ts';
 import { buildPack } from './pack.ts';
+import { renderEventPage } from './page.ts';
 import { encrypt, decrypt, sha256, randomToken, sixDigitCode, newId, safeEqual } from './security.ts';
 import { aggregate } from '../public/js/audience.js';
 
@@ -161,8 +162,29 @@ async function applyPending(db: D1Database, listing: ListingRow, connectionId: s
     const s = JSON.parse(m.summary);
     await setTotals(db, listing.id, s.tickets, s.gross_pence, 'webhook', 'add');
     await writeAudience(db, listing.id, s, 'add');
+    if (s.promo_code) await creditRep(db, listing, s.promo_code, s.tickets, s.gross_pence);
     await db.prepare('UPDATE webhook_messages SET applied = 1 WHERE platform = ? AND message_id = ?').bind(listing.platform, m.message_id).run();
   }
+}
+
+// A sale made with a rep's code counts towards that rep, whichever app it came from.
+async function creditRep(db: D1Database, listing: ListingRow, code: string, tickets: number, gross: number) {
+  const rep = await db.prepare('SELECT r.id FROM reps r JOIN events e ON e.brand_id = r.brand_id WHERE e.id = ? AND r.code = ?')
+    .bind(listing.event_id, String(code).trim().toUpperCase()).first<{ id: string }>();
+  if (!rep) return;
+  await db.prepare(`INSERT INTO rep_sales (rep_id, listing_id, tickets, gross_pence) VALUES (?, ?, ?, ?)
+    ON CONFLICT(rep_id, listing_id) DO UPDATE SET tickets = tickets + excluded.tickets, gross_pence = gross_pence + excluded.gross_pence`).bind(rep.id, listing.id, tickets, gross).run();
+}
+
+const today = () => new Date().toISOString().slice(0, 10);
+async function countClick(db: D1Database, eventId: string, target: string, repId: string) {
+  await db.prepare(`INSERT INTO clicks (event_id, target, rep_id, day, count) VALUES (?, ?, ?, ?, 1)
+    ON CONFLICT(event_id, target, rep_id, day) DO UPDATE SET count = count + 1`).bind(eventId, target, repId, today()).run();
+}
+
+function slugify(title: string) {
+  const base = title.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'event';
+  return `${base}-${randomToken(3).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 4) || 'x1'}`;
 }
 
 function validEvent(body: any): string | null {
@@ -343,8 +365,21 @@ app.get('/api/events/:id', async (c) => {
   const combined: Record<string, Record<string, number>> = { gender: {}, age: {}, area: {} };
   for (const a of aud) combined[a.dimension][a.bucket] = (combined[a.dimension][a.bucket] || 0) + a.count;
   const conns = (await c.env.DB.prepare('SELECT platform, account_label FROM connections WHERE brand_id = ?').bind(event.brand_id).all<any>()).results;
+  const clicks = (await c.env.DB.prepare('SELECT target, rep_id, SUM(count) AS n FROM clicks WHERE event_id = ? GROUP BY target, rep_id').bind(event.id).all<{ target: string; rep_id: string; n: number }>()).results;
+  const reps = (await c.env.DB.prepare(`SELECT r.id, r.name, r.code,
+      COALESCE((SELECT SUM(tickets) FROM rep_sales s JOIN listings l ON l.id = s.listing_id WHERE s.rep_id = r.id AND l.event_id = ?), 0) AS tickets,
+      COALESCE((SELECT SUM(gross_pence) FROM rep_sales s JOIN listings l ON l.id = s.listing_id WHERE s.rep_id = r.id AND l.event_id = ?), 0) AS gross_pence
+    FROM reps r WHERE r.brand_id = ? ORDER BY r.name`).bind(event.id, event.id, event.brand_id).all<any>()).results;
+  for (const r of reps) {
+    r.views = clicks.filter((k) => k.rep_id === r.id && k.target === 'page').reduce((a, k) => a + k.n, 0);
+    r.clicks = clicks.filter((k) => k.rep_id === r.id && k.target !== 'page').reduce((a, k) => a + k.n, 0);
+  }
+  const byTarget: Record<string, number> = {};
+  for (const k of clicks) byTarget[k.target] = (byTarget[k.target] || 0) + k.n;
   return c.json({
     event, tickets,
+    page: { slug: (event as any).slug, live: !!(event as any).page_live, views: byTarget.page || 0, clicks: Object.fromEntries(Object.entries(byTarget).filter(([k]) => k !== 'page')) },
+    reps,
     listings: listings.map((l) => ({ ...l, meta: undefined, audience_sources: [...new Set(aud.filter((a) => a.listing_id === l.id).map((a) => a.dimension))] })),
     audience: combined,
     audience_from: [...new Set(aud.map((a) => listings.find((l) => l.id === a.listing_id)?.platform))],
@@ -509,6 +544,73 @@ app.get('/api/events/:id/pack/:platform', async (c) => {
   return c.json(buildPack(c.req.param('platform'), event, await ticketsFor(c.env.DB, event.id), listing, links));
 });
 
+// ---------------------------------------------------------------- public page and reps
+
+app.post('/api/events/:id/page', async (c) => {
+  const event = await ownEvent(c, c.req.param('id'));
+  if (!event) return bad(c, 'Event not found.', 404);
+  const { live } = await c.req.json<{ live: boolean }>();
+  let slug = (event as any).slug as string | null;
+  if (!slug) slug = slugify(event.title);
+  await c.env.DB.prepare('UPDATE events SET slug = ?, page_live = ? WHERE id = ?').bind(slug, live ? 1 : 0, event.id).run();
+  return c.json({ slug, live: !!live });
+});
+
+app.get('/api/brands/:bid/reps', async (c) => {
+  if (!(await ownBrand(c, c.req.param('bid')))) return bad(c, 'Brand not found.', 404);
+  return c.json({ reps: (await c.env.DB.prepare('SELECT id, name, code FROM reps WHERE brand_id = ? ORDER BY name').bind(c.req.param('bid')).all()).results });
+});
+
+app.post('/api/brands/:bid/reps', async (c) => {
+  if (!(await ownBrand(c, c.req.param('bid')))) return bad(c, 'Brand not found.', 404);
+  const { name, code } = await c.req.json<{ name?: string; code?: string }>();
+  const n = String(name || '').trim();
+  const cd = String(code || n.split(/\s+/)[0] || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 20);
+  if (!n) return bad(c, 'Add the rep\'s name.');
+  if (cd.length < 3) return bad(c, 'The code needs at least 3 letters or numbers.');
+  const id = newId('rep');
+  const res = await c.env.DB.prepare('INSERT INTO reps (id, brand_id, name, code) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING').bind(id, c.req.param('bid'), n.slice(0, 60), cd).run();
+  if (!res.meta.changes) return bad(c, `The code ${cd} is already used by another rep.`, 409);
+  return c.json({ rep: { id, name: n, code: cd } });
+});
+
+app.delete('/api/reps/:id', async (c) => {
+  const rep = await c.env.DB.prepare('SELECT r.id FROM reps r JOIN brands b ON b.id = r.brand_id WHERE r.id = ? AND b.user_id = ?').bind(c.req.param('id'), c.get('userId')).first();
+  if (!rep) return bad(c, 'Not found.', 404);
+  await c.env.DB.prepare('DELETE FROM reps WHERE id = ?').bind(c.req.param('id')).run();
+  return c.json({ ok: true });
+});
+
+async function publicEvent(db: D1Database, slug: string) {
+  return db.prepare(`SELECT e.*, b.name AS brand_name, b.accent AS brand_accent FROM events e JOIN brands b ON b.id = e.brand_id WHERE e.slug = ? AND e.page_live = 1`)
+    .bind(slug).first<EventRow & { slug: string; brand_id: string; brand_name: string; brand_accent: string }>();
+}
+async function repFor(db: D1Database, brandId: string, code: string | undefined) {
+  if (!code) return null;
+  return db.prepare('SELECT id, code FROM reps WHERE brand_id = ? AND code = ?').bind(brandId, code.toUpperCase().replace(/[^A-Z0-9]/g, '')).first<{ id: string; code: string }>();
+}
+
+app.get('/e/:slug', async (c) => {
+  const e = await publicEvent(c.env.DB, c.req.param('slug'));
+  if (!e) return c.html('<!doctype html><meta name="viewport" content="width=device-width"><title>Not found</title><body style="font-family:system-ui;padding:40px">This event page is not available.</body>', 404);
+  const rep = await repFor(c.env.DB, e.brand_id, c.req.query('r'));
+  const listings = (await c.env.DB.prepare("SELECT platform, external_url FROM listings WHERE event_id = ? AND status IN ('live', 'posted', 'needs_update') AND external_url IS NOT NULL").bind(e.id).all<{ platform: string; external_url: string }>()).results;
+  const links = listings.filter((l) => byId(l.platform)?.kind === 'ticketing').map((l) => ({ platform: l.platform, name: byId(l.platform)!.name, url: l.external_url }));
+  c.executionCtx.waitUntil(countClick(c.env.DB, e.id, 'page', rep?.id || ''));
+  const html = renderEventPage({ event: e, tickets: await ticketsFor(c.env.DB, e.id), links, brand: { name: e.brand_name, accent: e.brand_accent }, origin: new URL(c.req.url).origin, rep: rep?.code });
+  return c.html(html, 200, { 'Cache-Control': 'public, max-age=60' });
+});
+
+app.get('/go/:slug/:platform', async (c) => {
+  const e = await publicEvent(c.env.DB, c.req.param('slug'));
+  if (!e) return c.redirect('/', 302);
+  const l = await c.env.DB.prepare('SELECT external_url FROM listings WHERE event_id = ? AND platform = ?').bind(e.id, c.req.param('platform')).first<{ external_url: string | null }>();
+  if (!l?.external_url || !/^https?:\/\//.test(l.external_url)) return c.redirect(`/e/${e.slug}`, 302);
+  const rep = await repFor(c.env.DB, e.brand_id, c.req.query('r'));
+  c.executionCtx.waitUntil(countClick(c.env.DB, e.id, c.req.param('platform'), rep?.id || ''));
+  return c.redirect(l.external_url, 302);
+});
+
 // ---------------------------------------------------------------- images
 
 app.put('/api/events/:id/image', async (c) => {
@@ -542,7 +644,7 @@ export function summariseFixrSale(payload: any) {
   const people = holders.slice(0, qty).map((h: any) => ({ gender: h.gender, dob: h.date_of_birth, postcode: '' }));
   while (people.length < qty) people.push({ gender: '', dob: undefined, postcode: '' });
   const agg = aggregate(people, String(payload?.sold_at || '').slice(0, 10) || undefined);
-  return { tickets: agg.tickets, gross_pence: pence(payload?.price?.amount) * qty, gender: agg.gender, age: agg.age, area: {} };
+  return { tickets: agg.tickets, gross_pence: pence(payload?.price?.amount) * qty, gender: agg.gender, age: agg.age, area: {}, promo_code: payload?.promo_code ? String(payload.promo_code).slice(0, 40) : null };
 }
 
 app.post('/api/webhooks/fixr/:connectionId', async (c) => {
